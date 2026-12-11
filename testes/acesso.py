@@ -70,7 +70,7 @@ class Teste:
     def login(self, no, u=None, pw=None) -> tuple:
         u0, pw0 = topo.CREDENCIAIS[no]
         rc, out = self.rc(no, f"{CLI} login -u {u or u0} -p '{pw or pw0}'")
-        return rc, out.strip()
+        return rc, out.strip()  # em caso de erro o CORE só devolve o stderr, onde o cliente escreve
 
     def mac(self, no) -> str:
         return self.rc(no, "cat /sys/class/net/eth0/address")[1].strip().lower()
@@ -169,7 +169,8 @@ class Teste:
         t0 = time.time()
         self.login("cli-video")
         self.login("cli-bulk1")
-        self.rc("cli-voip", f"pkill -f '[a]cesso/cliente.py'; nohup {CLI} login -u voip -p qosi-voip "
+        topo.matar(self.core, "cli-voip", "[a]cesso/cliente.py")
+        self.rc("cli-voip", f"nohup {CLI} login -u voip -p qosi-voip "
                             f"--manter --intervalo 5 > {TMP}/voip-manter.log 2>&1 &")
         # tráfego contínuo nos dois que não devem cair por inatividade
         for no in ("cli-bulk1", "cli-voip"):
@@ -185,7 +186,8 @@ class Teste:
                 self.passa("cli-voip", "srv-voip"))
         for no in ("cli-bulk1", "cli-voip"):
             self.nos.matar(no, "ping")
-        self.rc("cli-voip", f"pkill -f '[a]cesso/cliente.py'; {CLI} logout")
+        topo.matar(self.core, "cli-voip", "[a]cesso/cliente.py")
+        self.rc("cli-voip", f"{CLI} logout")
 
     def uma_sessao(self):
         t0 = time.time()
@@ -235,7 +237,8 @@ def main() -> int:
         fim = sessoes.arrancar(gestor)
         topo.iniciar_portal(core)
         for no in topo.CLIENTES:  # restos de testes anteriores
-            t.rc(no, f"pkill -f '[a]cesso/cliente.py'; rm -f /tmp/qosi/cliente-{IP[no]}.json")
+            topo.matar(core, no, "[a]cesso/cliente.py")
+            t.rc(no, f"rm -f /tmp/qosi/cliente-{IP[no]}.json")
         passos = [t.sem_sessao, t.login_ok, t.falsificado, t.externo, t.logout_corta,
                   t.tempos, t.uma_sessao, t.forca_bruta, t.recarregar_fw]
         for p in passos:
@@ -245,7 +248,7 @@ def main() -> int:
                 t.ok(f"{getattr(p, '__name__', 'passo')}: erro a correr o teste", False, str(e)[:200])
     finally:
         for no in topo.CLIENTES:
-            t.rc(no, "pkill -f '[a]cesso/cliente.py'")
+            topo.matar(core, no, "[a]cesso/cliente.py")
         topo.parar_portal(core)
         if fim:
             fim()

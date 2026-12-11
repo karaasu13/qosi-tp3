@@ -253,6 +253,27 @@ make calibracao                  # todas as fases (~5 min)
 make calibracao SO=normal,a1     # só algumas
 ```
 
+## Experiências finais
+
+`make experiencias` corre as experiências do plano do relatório de progresso, cada uma com 5 execuções de 60 s por configuração; o resumo dá a média e o intervalo de confiança a 95 % (t de Student) de cada métrica, e os gráficos vêm no fim.
+
+| Nome | O que mede | Configurações |
+|---|---|---|
+| `carga` | atraso, jitter e perdas do VoIP, débito do vídeo e fila do gargalo com a carga oferecida a 50, 70, 90, 100, 110 e 120 % do gargalo (VoIP + 4 Mbit/s de vídeo + bulk UDP nas portas do bulk, marcado LE) | C0, C1, C2, C3 |
+| `overhead` | atraso num sentido e CPU por VNF com a cadeia contornada no ovs-sn, com as VNFs só a reencaminhar e ligando as funções uma a uma, com 5 Mbit/s de fundo | modos |
+| `dinamico` | QoS estático vs dinâmico com a carga a mudar: bulk sozinho, entra vídeo, VoIP acima do contrato; débitos, perdas e tempos de reação | C2, C3 |
+| `acesso` | host externo a tentar ligar-se a um cliente, cliente sem sessão, logout a meio e novo login, com tráfego legítimo a correr | C2, C3 |
+| `a1` | flood externo a um cliente (20–45 s): VoIP, vídeo e bulk antes e durante, CPU da firewall, tempo de mitigação | C0, C2, C3 |
+| `a2` | cliente comprometido em flood para fora (20–45 s): VoIP ascendente, download de outro cliente, tempo de mitigação | C0, C2, C3 |
+
+```bash
+make experiencias                       # todas (~4 h; a carga é a mais longa)
+make experiencias EXP=a1,a2 REP=5       # só algumas
+make experiencias EXP=carga CARGAS=50,100,120 CONFIG_EXP=C0,C3
+```
+
+Resultados em `resultados/exp-<data>/<experiência>/` (`resumo.txt`, `resumo.csv`, `<experiência>.png` e os ficheiros de cada execução).
+
 ## Monitorização
 
 `make monitor` arranca o exportador (`monitor/exportador.py`) em `http://<vm>:9101/metrics`, no formato do Prometheus: contadores da firewall, de cada regra do classifier e do policer, das classes do scheduler, da fila do gargalo e das regras OpenFlow do ovs-sn. O painel Streamlit (a seguir) pode ler daqui.
@@ -265,7 +286,8 @@ provision/provision.sh    instala CORE, OVS, Docker, ferramentas e módulos do k
 vnf/                      imagem das VNFs (qosi/vnf) e os scripts de cada função (vnf/bin)
 topologias/               cadeia_minima.py (validação) e topologia.py (topologia completa)
 testes/                   gerador de tráfego (trafego.py), testes E1 (e1.py), controlo de acesso (acesso.py),
-                          controlador (controlador.py), calibração dos limiares (calibracao*.py) e unitários (test_*.py)
+                          controlador (controlador.py), calibração dos limiares (calibracao*.py), experiências finais
+                          (experiencias*.py) e unitários (test_*.py)
 acesso/                   portal cativo, gestor de sessões, cliente e credenciais
 controlador/              controlador C3: coletor sFlow, política, atuadores, OVS
 monitor/                  exportador de métricas para o Prometheus

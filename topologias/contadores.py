@@ -12,7 +12,7 @@ import re
 # o que cada regra (pref) faz, para dar nomes legíveis aos contadores
 REGRAS = {
     "cl": {("eth0", 10): "desc_ef", ("eth0", 11): "desc_af41", ("eth0", 12): "desc_web",
-           ("eth0", 13): "desc_le", ("eth0", 90): "desc_be_resto",
+           ("eth0", 13): "desc_le", ("eth0", 14): "desc_le_udp", ("eth0", 90): "desc_be_resto",
            ("eth1", 10): "asc_ef", ("eth1", 90): "asc_be_resto"},
     "po": {("eth0", 10): "ef", ("eth0", 20): "af41", ("eth0", 21): "af41_excesso_af42",
            ("eth0", 30): "le_cli_bulk1", ("eth0", 31): "le_cli_bulk2", ("eth0", 32): "le_cli_bulk3"},

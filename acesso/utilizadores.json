@@ -1,0 +1,20 @@
+{
+  "bulk1": {
+    "hash": "$argon2id$v=19$m=19456,t=2,p=1$PyuFQYGA+u+GUiGWCe3mOA$wQl/psVtiC3PNqf+O0swsHVWvxW3S923mVbN6v+rlOY"
+  },
+  "bulk2": {
+    "hash": "$argon2id$v=19$m=19456,t=2,p=1$2XHXUzu6V7UPNQDx0NP55w$9Kz97+/RNiKzKYd2XWpzt0iGvFZfcMWwUTxziL2eKfo"
+  },
+  "bulk3": {
+    "hash": "$argon2id$v=19$m=19456,t=2,p=1$Ut0i7sSaVs4uttwt3qp4+A$3Uc74F0ktssOLgnpt6jIv1VzOqxpESJaHi83DF/irOA"
+  },
+  "video": {
+    "hash": "$argon2id$v=19$m=19456,t=2,p=1$wjHutvlUHUhWCvqz1iirCA$JRRTkNI0TywfFKJP+kCVSh0R5oNrkbtsOiJ+gga8Q1Y"
+  },
+  "voip": {
+    "hash": "$argon2id$v=19$m=19456,t=2,p=1$1NLdtdPhlDwq13FbTtEnqg$56NOBedxMr4zsIoU/6h2YmWYVsAOoQaB7KnjsXwdZ9E"
+  },
+  "web": {
+    "hash": "$argon2id$v=19$m=19456,t=2,p=1$72JDSbddIbmldyvhJ0bE1w$UNB2XOZ+r/Hsccyp4QYeXuMPF8sKf2Pu5rvyZ4LeA/c"
+  }
+}

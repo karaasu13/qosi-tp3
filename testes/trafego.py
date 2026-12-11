@@ -44,10 +44,11 @@ DESCRICAO = {
     "C0": "sem QoS, FIFO longa (150 ms)",
     "C1": "AQM (fq_codel) no gargalo",
     "C2": "cadeia de VNFs, parâmetros estáticos (gargalo como C0)",
+    "C3": "cadeia + controlador (QoS dinâmico, floods A1/A2) e controlo de acesso",
 }
 # configuração -> (fila do gargalo, modo das VNFs)
 CONFIG = {"C0": ("C0", "transparente"), "C1": ("C1", "transparente"),
-          "C2": ("C0", "cadeia")}
+          "C2": ("C0", "cadeia"), "C3": ("C0", "cadeia")}
 
 
 # ------------------------------------------------------------------ nós
@@ -109,11 +110,44 @@ def preparar_servidores(nos: Nos, d: Path) -> None:
     time.sleep(1.5)
 
 
+def iniciar_c3(nos: Nos, d: Path):
+    """C3: portal no r2, controlador (com o gestor de sessões) e login de todos os clientes."""
+    for x in ("controlador", "acesso"):
+        if str(RAIZ / x) not in sys.path:
+            sys.path.insert(0, str(RAIZ / x))
+    import controlador as ctl_mod  # noqa: E402  (só a C3 precisa dele)
+    topo.iniciar_portal(nos.core)
+    ctl = ctl_mod.Controlador(ctl_mod.Opcoes(registo=d / "controlador.csv", porta_metricas=0)).arrancar()
+    ctl.t0 = time.time()
+    for cli in topo.CLIENTES:
+        topo.login_cliente(nos.core, cli)
+    return ctl
+
+
+def parar_c3(nos: Nos, ctl, d: Path) -> None:
+    import eventos  # noqa: E402
+    ctl.parar()
+    with open(d / "eventos.jsonl", "w") as f:
+        for ev in eventos.ler(ctl.t0):
+            f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+    topo.logout_clientes(nos.core)
+    topo.parar_portal(nos.core)
+
+
 def correr(nos: Nos, config: str, duracao: int, d: Path) -> dict:
     fila_cfg, modo = CONFIG[config]
     topo.configurar_gargalo(fila_cfg)
-    topo.aplicar_modo(nos.core, modo)
+    topo.aplicar_modo(nos.core, modo, autenticacao=config == "C3")
     preparar_servidores(nos, d)
+    ctl = iniciar_c3(nos, d) if config == "C3" else None
+    try:
+        return _medir(nos, config, duracao, d)
+    finally:
+        if ctl:
+            parar_c3(nos, ctl, d)
+
+
+def _medir(nos: Nos, config: str, duracao: int, d: Path) -> dict:
     fila = AmostradorFila(topo.gargalo_devs()[0])
     fila.start()
 
@@ -243,7 +277,7 @@ def tabela(res: dict) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    ap.add_argument("--config", default="C0", help="C0, C1, C2 ou lista (C0,C1,C2)")
+    ap.add_argument("--config", default="C0", help="C0, C1, C2, C3 ou lista (C0,C1,C2,C3)")
     ap.add_argument("--duracao", type=int, default=30, help="segundos de medição")
     ap.add_argument("--repeticoes", type=int, default=1)
     a = ap.parse_args()

@@ -6,7 +6,9 @@
 #   LE  (bulk)  acima de BULK_CLIENTE   -> descartado, por cliente (equidade)
 #
 # Os valores são os iniciais da proposta e podem mudar-se por variável de
-# ambiente (o controlador vai alterá-los em tempo real).
+# ambiente. Cada token bucket tem um índice fixo (10 EF, 20 AF41, 30.. bulk por
+# cliente), para o controlador lhe mudar o débito a quente com
+# "tc actions replace action police index N ...", sem reiniciar a VNF.
 set -e
 . /usr/local/bin/vnf-comum.sh
 EF_RATE=${EF_RATE:-1mbit}
@@ -23,12 +25,12 @@ encaminhar_tc
 
 # EF: excesso descartado (police: exceed=drop, conform=pipe -> mirred)
 tc filter add dev eth0 ingress pref 10 protocol ip flower ip_tos $TOS_EF/0xfc \
-  action police rate "$EF_RATE" burst 15k conform-exceed drop/pipe \
+  action police index 10 rate "$EF_RATE" burst 15k conform-exceed drop/pipe \
   action mirred egress redirect dev eth1
 
 # AF41: dentro do débito segue; o excesso "continua" para o filtro 21, que o remarca AF42
 tc filter add dev eth0 ingress pref 20 protocol ip flower ip_tos $TOS_AF41/0xfc \
-  action police rate "$VIDEO_RATE" burst 30k conform-exceed continue/pipe \
+  action police index 20 rate "$VIDEO_RATE" burst 30k conform-exceed continue/pipe \
   action mirred egress redirect dev eth1
 remarcar eth0 21 $TOS_AF42 eth1 ip_tos $TOS_AF41/0xfc
 
@@ -36,7 +38,7 @@ remarcar eth0 21 $TOS_AF42 eth1 ip_tos $TOS_AF41/0xfc
 p=30
 for c in $CLIENTES_BULK; do
   tc filter add dev eth0 ingress pref $p protocol ip flower ip_tos $TOS_LE/0xfc dst_ip "$c" \
-    action police rate "$BULK_CLIENTE" burst "$BULK_BURST" conform-exceed drop/pipe \
+    action police index $p rate "$BULK_CLIENTE" burst "$BULK_BURST" conform-exceed drop/pipe \
     action mirred egress redirect dev eth1
   p=$((p + 1))
 done

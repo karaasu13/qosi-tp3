@@ -25,6 +25,7 @@ os.environ.setdefault("GRPC_VERBOSITY", "ERROR")  # sem avisos GOAWAY/ping_timeo
 
 import argparse
 import re
+import shlex
 import sys
 from pathlib import Path
 import time
@@ -230,6 +231,13 @@ def configurar(core):
     return p
 
 
+# controlo de acesso: portal cativo no r2 e credenciais de demonstração de cada cliente
+PORTAL = ("10.0.0.1", 8443)
+CREDENCIAIS = {"cli-voip": ("voip", "qosi-voip"), "cli-video": ("video", "qosi-video"),
+               "cli-web": ("web", "qosi-web"), "cli-bulk1": ("bulk1", "qosi-bulk1"),
+               "cli-bulk2": ("bulk2", "qosi-bulk2"), "cli-bulk3": ("bulk3", "qosi-bulk3")}
+RAIZ = Path(__file__).resolve().parent.parent
+
 # módulos do kernel de que as VNFs precisam (os contentores não os podem carregar)
 MODULOS = ["nf_conntrack_bridge", "br_netfilter", "sch_htb", "sch_fq_codel", "cls_flower",
            "cls_u32", "act_mirred", "act_pedit", "act_csum", "act_police", "act_gact"]
@@ -237,9 +245,11 @@ SCRIPT_VNF = {"fw": "vnf-firewall", "cl": "vnf-classifier",
               "po": "vnf-policer", "sc": "vnf-scheduler"}
 
 
-def aplicar_modo(core, modo: str) -> None:
+def aplicar_modo(core, modo: str, autenticacao: bool = False, env: dict = None) -> None:
     """transparente: as VNFs só reencaminham (C0, C1).
-    cadeia: cada VNF faz a sua função (C2)."""
+    cadeia: cada VNF faz a sua função (C2).
+    autenticacao: a firewall só deixa passar clientes com sessão iniciada no portal.
+    env: variáveis extra por VNF, p. ex. {"fw": {"INATIVIDADE": "30s"}}."""
     if modo == "cadeia":
         for m in MODULOS:
             sh(f"modprobe {m}", check=False)
@@ -248,8 +258,67 @@ def aplicar_modo(core, modo: str) -> None:
     bin_vnf = Path(__file__).resolve().parent.parent / "vnf" / "bin"
     for v in VNFS:
         sh(f"docker cp {bin_vnf}/. {v}:/usr/local/bin/", check=False)
+    env = {v: dict(e) for v, e in (env or {}).items()}
+    if autenticacao:
+        env.setdefault("fw", {}).update({"AUTENTICACAO": "1", "PORTAL": PORTAL[0],
+                                         "PORTA_PORTAL": str(PORTAL[1])})
     for v in VNFS:
-        cmd(core, v, SCRIPT_VNF[v] if modo == "cadeia" else "vnf-transparente")
+        if modo == "cadeia":
+            pre = " ".join(f"{k}={shlex.quote(str(x))}" for k, x in env.get(v, {}).items())
+            cmd(core, v, f"{pre} {SCRIPT_VNF[v]}".strip())
+        else:
+            cmd(core, v, "vnf-transparente")
+
+
+def iniciar_portal(core, limite: float = 10) -> None:
+    """Arranca o portal cativo (HTTPS) no r2; o gestor de sessões corre no host."""
+    parar_portal(core)
+    Path("/tmp/qosi").mkdir(exist_ok=True)
+    cmd(core, "r2", f"nohup python3 {RAIZ}/acesso/portal.py --ip {PORTAL[0]} --porta {PORTAL[1]} "
+                    f"> /tmp/qosi/portal.log 2>&1 &")
+    fim = time.time() + limite
+    while time.time() < fim:
+        if f"{PORTAL[0]}:{PORTAL[1]}" in cmd(core, "r2", "ss -Hltn"):
+            return
+        time.sleep(0.3)
+    raise RuntimeError("o portal não arrancou no r2:\n" + Path("/tmp/qosi/portal.log").read_text()[-500:])
+
+
+def matar(core, no: str, padrao: str) -> None:
+    """pkill -f num comando sozinho. Escreve-se o padrão como "[a]cesso/..." para não
+    apanhar a linha de comando do próprio pkill; e não pode ir na mesma linha que outro
+    comando com o mesmo texto (p. ex. "pkill ...; nohup .../acesso/cliente.py"), senão
+    o pkill mata a shell que o está a correr antes de ela chegar ao resto."""
+    core.node_command(SESSAO, N[no], f"pkill -f '{padrao}'", wait=True, shell=True)
+
+
+def parar_portal(core) -> None:
+    matar(core, "r2", "[a]cesso/portal.py")
+
+
+def login_cliente(core, cli: str, manter: bool = True, intervalo: int = 60) -> None:
+    """Inicia sessão no portal a partir do cliente (e fica a renovar, se `manter`)."""
+    u, pw = CREDENCIAIS[cli]
+    base = f"python3 {RAIZ}/acesso/cliente.py login -u {u} -p {shlex.quote(pw)}"
+    if manter:
+        matar(core, cli, f"[a]cesso/cliente.py login -u {u} ")
+        cmd(core, cli, f"nohup {base} --manter --intervalo {intervalo} > /tmp/qosi/cliente-{cli}.log 2>&1 &")
+        time.sleep(0.5)
+        fim = time.time() + 10
+        while time.time() < fim:  # o 1.º login acontece antes de o processo ficar a renovar
+            rc, out = core.node_command(SESSAO, N[cli], f"python3 {RAIZ}/acesso/cliente.py estado",
+                                        wait=True)
+            if rc == 0 and '"autenticado": true' in out:
+                return
+            time.sleep(0.5)
+        raise RuntimeError(f"{cli}: login falhou: {out.strip()}")
+    cmd(core, cli, base)
+
+
+def logout_clientes(core) -> None:
+    for cli in CLIENTES:
+        matar(core, cli, "[a]cesso/cliente.py")   # o processo que renova a sessão
+        core.node_command(SESSAO, N[cli], f"python3 {RAIZ}/acesso/cliente.py logout", wait=True)
 
 
 def pacotes(core, vnf: str, dev: str) -> int:
@@ -303,6 +372,8 @@ def main() -> int:
     ap.add_argument("--imagem", default="qosi/vnf:latest", help="imagem Docker das VNFs")
     ap.add_argument("--modo", choices=["transparente", "cadeia"],
                     help="só muda o modo das VNFs numa sessão já ligada")
+    ap.add_argument("--autenticacao", action="store_true",
+                    help="com --modo cadeia: firewall com sessões e portal cativo no r2")
     a = ap.parse_args()
     IMAGEM_VNF = a.imagem
 
@@ -314,8 +385,13 @@ def main() -> int:
         return 0
 
     if a.modo:
-        aplicar_modo(core, a.modo)
-        print(f"VNFs em modo {a.modo}")
+        aplicar_modo(core, a.modo, autenticacao=a.autenticacao)
+        if a.modo == "cadeia" and a.autenticacao:
+            iniciar_portal(core)
+            print(f"VNFs em modo cadeia, com controlo de acesso (portal em https://{PORTAL[0]}:{PORTAL[1]}/)")
+        else:
+            parar_portal(core)
+            print(f"VNFs em modo {a.modo}")
         return 0
 
     print("a criar a sessão no core-daemon...")

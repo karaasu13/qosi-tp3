@@ -148,7 +148,7 @@ Os resultados ficam em `resultados/<data>/`: `resumo.csv` (uma linha por execuç
 | po | `vnf-policer` | `tc police`: EF acima do débito é descartado; excesso de vídeo remarcado AF42; bulk limitado por cliente | EF 1 Mbit/s, vídeo 5 Mbit/s, bulk 3 Mbit/s/cliente |
 | sc | `vnf-scheduler` | HTB a 9,5 Mbit/s na saída para o gargalo: EF prioritário, AF4 5 Mbit/s, BE 2 Mbit/s, LE 0,5 Mbit/s, todos com empréstimo | — |
 
-Os valores podem mudar-se por variável de ambiente (p. ex. `EF_RATE=2mbit vnf-policer` dentro do contentor); é por aí que o controlador vai atuar.
+Os valores podem mudar-se por variável de ambiente (p. ex. `EF_RATE=2mbit vnf-policer` dentro do contentor). O controlador muda-os a quente, sem reiniciar a VNF: cada token bucket do policer tem um índice fixo (10 EF, 20 AF41, 30–32 bulk).
 
 > A firewall usa uma bridge em vez de `tc mirred` porque o `tc` corre antes do netfilter e o nftables nunca veria os pacotes. Separar AF41 de AF42 por precedência de descarte no scheduler exigiria GRED com `dsmark`, que saiu do kernel na versão 6.3; AF42 fica como marca (visível nos contadores e para o controlador).
 
@@ -156,9 +156,95 @@ Os valores podem mudar-se por variável de ambiente (p. ex. `EF_RATE=2mbit vnf-p
 
 **Cenário C2:** `make cenario CONFIG=C2`, ou os três de seguida com `make cenario CONFIG=C0,C1,C2`.
 
+## Controlo de acesso (firewall com sessões)
+
+Seguindo o feedback do docente, o tráfego bloqueado pela firewall não tem de vir de um atacante: pode ser só um cliente que ainda não iniciou sessão. Com `AUTENTICACAO=1`, a firewall passa a fazer **controlo de acesso**: um cliente da rede 10.0.0.0/24 só passa depois de iniciar sessão num **portal cativo**.
+
+```
+cliente ──HTTPS──▶ portal (r2, 10.0.0.1:8443) ──socket Unix──▶ gestor de sessões (host)
+                                                                  │ nft add element
+                                                                  ▼
+                              fw: conjunto "autorizados" = { MAC . IP  timeout 120s }
+```
+
+| Peça | Onde | O que faz |
+|---|---|---|
+| `vnf-firewall` (`AUTENTICACAO=1`) | VNF fw | Só aceita clientes cujo par **MAC . IP** está no conjunto `autorizados`; o portal é a única coisa alcançável sem sessão. Cada pacote do cliente renova o elemento (inatividade). Quando a sessão acaba, as ligações já abertas também deixam de passar. |
+| `acesso/portal.py` | r2 (gateway dos clientes) | Página de login em HTTPS (certificado auto-assinado em `/tmp/qosi/portal.crt`). Descobre o IP pela ligação e o MAC pela tabela ARP do r2, por isso um cliente não consegue abrir sessão por outro. |
+| `acesso/sessoes.py` | host da VM | Confere as credenciais (Argon2id com m = 19 MiB, t = 2, p = 1 e sal aleatório, a configuração mínima recomendada no [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html); em `acesso/utilizadores.json`), cria a sessão e escreve no nftables da fw. Eventos em `/tmp/qosi/eventos.jsonl`. |
+| `acesso/cliente.py` | clientes | `login`, `renovar`, `estado`, `logout`; com `--manter` fica a renovar a sessão. |
+
+Uma sessão acaba por **logout**, **duração máxima** (900 s, renovável no portal), **inatividade** (120 s sem tráfego; quem apaga é o próprio nftables, por isso funciona mesmo com o gestor parado) ou por um **novo login do mesmo utilizador** noutro IP (uma sessão por utilizador). Cinco passwords erradas num minuto bloqueiam o IP durante 60 s. Se a fw for recarregada, o gestor repõe as sessões ativas; as sessões ficam guardadas em disco e sobrevivem a um reinício do gestor.
+
+```bash
+make sessoes          # cadeia com controlo de acesso + portal no r2 + gestor (fica a correr)
+make acesso           # teste: login, IP falsificado, logout, inatividade, duração, força bruta...
+make cadeia AUT=1     # só a cadeia com a fw em modo sessões e o portal (sem o gestor)
+```
+
+Num cliente (terminal do nó no `make gui`), com o gestor a correr:
+
+```bash
+python3 /vagrant/acesso/cliente.py login -u web -p qosi-web
+python3 /vagrant/acesso/cliente.py estado
+python3 /vagrant/acesso/cliente.py logout
+```
+
+Utilizadores de demonstração (um por cliente): `voip`, `video`, `web`, `bulk1`, `bulk2`, `bulk3`, com a password `qosi-<nome>`. Para gerir (na VM): `sudo /opt/core/venv/bin/python acesso/sessoes.py utilizador adicionar|remover|listar NOME`.
+
+Novos contadores da firewall: `portal` (tráfego para o portal), `sem_sessao` (clientes sem sessão ou com IP falsificado), `sessao_terminada` (respostas para quem perdeu a sessão). O conjunto `suspeitos` junta as origens bloqueadas acima de 500 pacotes/s, para o controlador (ataque A1).
+
+## Controlador (configuração C3)
+
+`controlador/controlador.py` corre no host da VM, fora do caminho dos pacotes, e fecha o ciclo **medir → decidir → atuar** a cada segundo. A C3 é a C2 mais o controlador e o controlo de acesso.
+
+```
+            sFlow (1 em 64)                      contadores (docker exec / ovs-ofctl)
+ ovs-sn, sw-acesso ──────▶  coletor  ┐        ┌── policer, scheduler, fw (suspeitos), portas do sw-acesso
+                                     ▼        ▼
+                              politica.py (QoS com histerese, detetores de flood)
+                                     │
+        ┌────────────────────────────┼─────────────────────────────┬──────────────────────┐
+        ▼                            ▼                             ▼                      ▼
+ tc actions replace (policer)   tc class change (HTB)   OpenFlow drop no ovs-sn   meter no sw-acesso
+        QoS dinâmico                                         (A1)                     (A2)
+```
+
+**QoS dinâmico** (`controlador/politica.py`), sempre a partir dos valores da C2 e sem reiniciar as VNFs (o policer tem índices fixos e muda-se com `tc actions replace`; o HTB com `tc class change`):
+
+| Parâmetro | Sobe quando | Desce quando | Limites |
+|---|---|---|---|
+| Bulk por cliente (policer) | há folga (9,5 − EF − AF4 − BE, pelo pico dos últimos 10 s) e poucos clientes bulk ativos; +1 Mbit/s a cada 3 s | logo que as classes prioritárias pedem mais | 3 (contrato da C2) a 9,5 Mbit/s |
+| EF (policer + tecto HTB) | o policer descarta VoIP 2 s seguidos (mais chamadas do que o contrato); +0,25. Tem prioridade sobre o AF4 acima do contrato: se não couber, o AF4 cede o necessário | o uso fica abaixo de metade durante 10 s | 1 a 2 Mbit/s |
+| AF4 (policer + garantia HTB) | o vídeo usa ≥ 90% do contrato e tem mais de 5% remarcado AF42 durante 3 s (remarcação abaixo disso são rajadas); +0,5 | sem excesso e com pouco uso durante 10 s; ou cede ao EF | 5 a 7 Mbit/s |
+| BE (garantia HTB) | volta a 2 quando há espaço | encolhe só para caber o EF/AF4 | ≥ 1 Mbit/s; EF+AF4+BE+LE ≤ 9 |
+
+**Floods**, com dois detetores independentes (cada evento diz qual viu primeiro):
+
+| Ataque | sFlow | Contadores exatos | Ação |
+|---|---|---|---|
+| A1: origem externa a inundar os clientes | > 2000 pacotes/s de uma origem que não é um dos servidores, 2 s seguidos, à entrada do ovs-sn | origem no conjunto `suspeitos` da fw (bloqueada a > 500 pacotes/s) | regra `drop` no ovs-sn para a origem, antes de qualquer VNF; `idle_timeout=10`: sai sozinha 10 s depois de o ataque parar |
+| A2: cliente comprometido a inundar para fora | > 4 Mbit/s ou > 3000 pacotes/s vindos da porta do cliente, 2 s seguidos | o mesmo pelos contadores da porta no sw-acesso | **meter OpenFlow de 1 Mbit/s** na porta do cliente durante 30 s (`--a2 quarentena`: drop); depois volta a avaliar |
+
+O controlador também corre o gestor de sessões do controlo de acesso (por isso não se corre `make sessoes` ao mesmo tempo); no A2, o evento diz que utilizador tinha sessão naquele IP.
+
+```bash
+make controlador                 # C3: cadeia + portal + controlador (fica a correr; Ctrl+C desliga)
+make teste-controlador           # bulk, EF, A1, A1 lento, A2 e desligar, com tráfego real (~3 min)
+make teste-controlador SO=a1,a2  # só alguns
+make cenario CONFIG=C2,C3        # o cenário das 4 classes com e sem controlador
+make unitarios                   # política e sFlow, sem rede
+```
+
+Na VM, opções: `sudo /opt/core/venv/bin/python controlador/controlador.py --a2 quarentena --sem-sessoes --registo /tmp/ctl.csv`.
+
+Saídas: eventos em `/tmp/qosi/eventos.jsonl` (também no ecrã), estado atual em `/tmp/qosi/controlador.json` e métricas Prometheus em `http://<vm>:9102/metrics` (`/estado` dá o JSON). Na C3, cada execução do `make cenario` guarda também `controlador.csv` (parâmetros e taxas a cada segundo) e `eventos.jsonl`.
+
+Ao desligar, o controlador apaga as regras e os meters que criou, desliga o sFlow e repõe os parâmetros da C2.
+
 ## Monitorização
 
-`make monitor` arranca o exportador (`monitor/exportador.py`) em `http://<vm>:9101/metrics`, no formato do Prometheus: contadores da firewall, de cada regra do classifier e do policer, das classes do scheduler, da fila do gargalo e das regras OpenFlow do ovs-sn. O Prometheus e o Grafana vêm a seguir, a ler daqui.
+`make monitor` arranca o exportador (`monitor/exportador.py`) em `http://<vm>:9101/metrics`, no formato do Prometheus: contadores da firewall, de cada regra do classifier e do policer, das classes do scheduler, da fila do gargalo e das regras OpenFlow do ovs-sn. O painel Streamlit (a seguir) pode ler daqui.
 
 ## Estrutura
 
@@ -167,7 +253,10 @@ Vagrantfile               VM Ubuntu 24.04
 provision/provision.sh    instala CORE, OVS, Docker, ferramentas e módulos do kernel
 vnf/                      imagem das VNFs (qosi/vnf) e os scripts de cada função (vnf/bin)
 topologias/               cadeia_minima.py (validação) e topologia.py (topologia completa)
-testes/                   gerador de tráfego (trafego.py) e testes E1 das VNFs (e1.py)
+testes/                   gerador de tráfego (trafego.py), testes E1 (e1.py), controlo de acesso (acesso.py),
+                          controlador (controlador.py) e unitários (test_*.py)
+acesso/                   portal cativo, gestor de sessões, cliente e credenciais
+controlador/              controlador C3: coletor sFlow, política, atuadores, OVS
 monitor/                  exportador de métricas para o Prometheus
 scripts/                  verificação do ambiente e utilitários
 docs/                     proposta e notas

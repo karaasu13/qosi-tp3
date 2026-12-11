@@ -9,5 +9,5 @@
 |---|---|
 | 13 nov | Proposta |
 | 16 nov | Cadeia mínima validada no CORE (`make teste`) |
-| 27 nov | Relatório de progresso |
-| 11 dez | Relatório final (10–15 pág.), repositório e vídeo |
+| 6 dez | Relatório de progresso (adiado de 27 nov) |
+| 17 dez | Relatório final (10–15 pág.), repositório e vídeo (adiado de 11 dez) |

@@ -56,6 +56,8 @@ fi
 # switches do CORE (também no GUI) passam a ser bridges OVS
 grep -q '^ovs *=' /opt/core/etc/core.conf || echo "ovs = 1" >> /opt/core/etc/core.conf
 systemctl enable --now core-daemon
+# hash das passwords do controlo de acesso (Argon2id, como recomenda a OWASP)
+/opt/core/venv/bin/pip install -q argon2-cffi
 
 echo ">>> Docker + CORE: o Docker põe FORWARD a DROP, o que bloqueia o tráfego do CORE"
 mkdir -p /etc/systemd/system/docker.service.d

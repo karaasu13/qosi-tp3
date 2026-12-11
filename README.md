@@ -171,7 +171,7 @@ cliente ──HTTPS──▶ portal (r2, 10.0.0.1:8443) ──socket Unix──�
 |---|---|---|
 | `vnf-firewall` (`AUTENTICACAO=1`) | VNF fw | Só aceita clientes cujo par **MAC . IP** está no conjunto `autorizados`; o portal é a única coisa alcançável sem sessão. Cada pacote do cliente renova o elemento (inatividade). Quando a sessão acaba, as ligações já abertas também deixam de passar. |
 | `acesso/portal.py` | r2 (gateway dos clientes) | Página de login em HTTPS (certificado auto-assinado em `/tmp/qosi/portal.crt`). Descobre o IP pela ligação e o MAC pela tabela ARP do r2, por isso um cliente não consegue abrir sessão por outro. |
-| `acesso/sessoes.py` | host da VM | Confere as credenciais (PBKDF2-SHA256 com sal, em `acesso/utilizadores.json`), cria a sessão e escreve no nftables da fw. Eventos em `/tmp/qosi/eventos.jsonl`. |
+| `acesso/sessoes.py` | host da VM | Confere as credenciais (Argon2id com m = 19 MiB, t = 2, p = 1 e sal aleatório, a configuração mínima recomendada no [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html); em `acesso/utilizadores.json`), cria a sessão e escreve no nftables da fw. Eventos em `/tmp/qosi/eventos.jsonl`. |
 | `acesso/cliente.py` | clientes | `login`, `renovar`, `estado`, `logout`; com `--manter` fica a renovar a sessão. |
 
 Uma sessão acaba por **logout**, **duração máxima** (900 s, renovável no portal), **inatividade** (120 s sem tráfego; quem apaga é o próprio nftables, por isso funciona mesmo com o gestor parado) ou por um **novo login do mesmo utilizador** noutro IP (uma sessão por utilizador). Cinco passwords erradas num minuto bloqueiam o IP durante 60 s. Se a fw for recarregada, o gestor repõe as sessões ativas; as sessões ficam guardadas em disco e sobrevivem a um reinício do gestor.
@@ -190,7 +190,7 @@ python3 /vagrant/acesso/cliente.py estado
 python3 /vagrant/acesso/cliente.py logout
 ```
 
-Utilizadores de demonstração (um por cliente): `voip`, `video`, `web`, `bulk1`, `bulk2`, `bulk3`, com a password `qosi-<nome>`. Para gerir: `python3 acesso/sessoes.py utilizador adicionar|remover|listar NOME`.
+Utilizadores de demonstração (um por cliente): `voip`, `video`, `web`, `bulk1`, `bulk2`, `bulk3`, com a password `qosi-<nome>`. Para gerir (na VM): `sudo /opt/core/venv/bin/python acesso/sessoes.py utilizador adicionar|remover|listar NOME`.
 
 Novos contadores da firewall: `portal` (tráfego para o portal), `sem_sessao` (clientes sem sessão ou com IP falsificado), `sessao_terminada` (respostas para quem perdeu a sessão). O conjunto `suspeitos` junta as origens bloqueadas acima de 500 pacotes/s, para o controlador (ataque A1).
 

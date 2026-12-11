@@ -255,7 +255,7 @@ make calibracao SO=normal,a1     # só algumas
 
 ## Monitorização
 
-`make monitor` arranca o exportador (`monitor/exportador.py`) em `http://<vm>:9101/metrics`, no formato do Prometheus: contadores da firewall, de cada regra do classifier e do policer, das classes do scheduler, da fila do gargalo e das regras OpenFlow do ovs-sn. O Prometheus e o Grafana vêm a seguir, a ler daqui.
+`make monitor` arranca o exportador (`monitor/exportador.py`) em `http://<vm>:9101/metrics`, no formato do Prometheus: contadores da firewall, de cada regra do classifier e do policer, das classes do scheduler, da fila do gargalo e das regras OpenFlow do ovs-sn. O painel Streamlit (a seguir) pode ler daqui.
 
 ## Estrutura
 

@@ -167,8 +167,9 @@ class Teste:
             p95, perdas = float("nan"), float("nan")
         self.ok("A1: VoIP protegido durante o ataque (p95 < 30 ms, perdas < 2%)",
                 p95 < 30 and perdas < 2, f"p95 {p95:.1f} ms, perdas {perdas:.1f}%")
+        # espera também pelo evento: o controlador só dá pela regra expirada no ciclo seguinte (1 s)
         fim = time.time() + 15
-        while time.time() < fim and self.ctl.sn.regras(COOKIE_A1):
+        while time.time() < fim and (self.ctl.sn.regras(COOKIE_A1) or not self.eventos(t0, "a1_fim")):
             time.sleep(1)
         self.ok("A1: o bloqueio sai sozinho quando o ataque pára (idle_timeout)",
                 not self.ctl.sn.regras(COOKIE_A1) and self.eventos(t0, "a1_fim"))

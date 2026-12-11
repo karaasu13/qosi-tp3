@@ -108,12 +108,12 @@ acesso: imagem dependencias
 	@$(TOPOLOGIA_LIGADA) || $(MAKE) --no-print-directory topologia
 	$(PY) testes/acesso.py
 
-controlador:
+controlador: dependencias
 	@$(TOPOLOGIA_LIGADA) || $(MAKE) --no-print-directory topologia
 	$(PY) topologias/topologia.py --modo cadeia --autenticacao
 	$(PY) controlador/controlador.py $(ARGS)
 
-teste-controlador: imagem
+teste-controlador: imagem dependencias
 	@$(TOPOLOGIA_LIGADA) || $(MAKE) --no-print-directory topologia
 	$(PY) testes/controlador.py $(if $(SO),--so $(SO))
 

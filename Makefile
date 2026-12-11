@@ -2,7 +2,7 @@
 # (vagrant ssh), por isso basta "make topologia" ou "make gui" na pasta do repo.
 PY := sudo /opt/core/venv/bin/python
 SESSAO := 10
-TARGETS := ajuda verificar imagem teste manter topologia parar gui cenario baseline cadeia transparente e1 acesso sessoes monitor limpar
+TARGETS := ajuda verificar imagem teste manter topologia parar gui cenario baseline cadeia transparente e1 acesso sessoes controlador teste-controlador unitarios monitor limpar
 CONFIG ?= C0
 DURACAO ?= 30
 REP ?= 1
@@ -30,7 +30,7 @@ ajuda:
 	@echo "make topologia  - topologia completa no core-daemon (fica ligada)"
 	@echo "make gui        - abre o core-gui já na sessão $(SESSAO) (cria-a se não existir)"
 	@echo "make parar      - apaga a sessão da topologia"
-	@echo "make cenario    - tráfego das 4 classes e medição (CONFIG=C0|C1 DURACAO=30 REP=1)"
+	@echo "make cenario    - tráfego das 4 classes e medição (CONFIG=C0|C1|C2|C3 DURACAO=30 REP=1)"
 	@echo "make baseline   - cenário em C0 e C1 seguidos, com tabela comparativa"
 	@echo "make cadeia     - VNFs com as funções ligadas (firewall, classifier, policer, scheduler)"
 	@echo "                  (AUT=1: firewall com sessões e portal cativo no r2)"
@@ -38,6 +38,9 @@ ajuda:
 	@echo "make e1         - teste funcional de cada VNF (VNF=fw,cl,po,sc)"
 	@echo "make sessoes    - cadeia com controlo de acesso + gestor de sessões (fica a correr)"
 	@echo "make acesso     - teste do controlo de acesso (login, sessões, expiração)"
+	@echo "make controlador - C3: cadeia + controlo de acesso + controlador (fica a correr)"
+	@echo "make teste-controlador - teste do controlador (QoS dinâmico, A1, A2) com tráfego"
+	@echo "make unitarios  - testes unitários da política do controlador e do sFlow"
 	@echo "make monitor    - exportador de métricas em http://<vm>:9101/metrics"
 	@echo "make limpar     - remove sessões/contentores/bridges que tenham ficado"
 	@echo "(no host: 'make up' cria/arranca a VM)"
@@ -99,6 +102,18 @@ sessoes:
 acesso: imagem
 	@$(TOPOLOGIA_LIGADA) || $(MAKE) --no-print-directory topologia
 	$(PY) testes/acesso.py
+
+controlador:
+	@$(TOPOLOGIA_LIGADA) || $(MAKE) --no-print-directory topologia
+	$(PY) topologias/topologia.py --modo cadeia --autenticacao
+	$(PY) controlador/controlador.py $(ARGS)
+
+teste-controlador: imagem
+	@$(TOPOLOGIA_LIGADA) || $(MAKE) --no-print-directory topologia
+	$(PY) testes/controlador.py $(if $(SO),--so $(SO))
+
+unitarios:
+	python3 -m unittest discover -s testes -p 'test_*.py' -v
 
 monitor:
 	$(PY) monitor/exportador.py

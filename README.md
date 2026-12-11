@@ -148,7 +148,7 @@ Os resultados ficam em `resultados/<data>/`: `resumo.csv` (uma linha por execuç
 | po | `vnf-policer` | `tc police`: EF acima do débito é descartado; excesso de vídeo remarcado AF42; bulk limitado por cliente | EF 1 Mbit/s, vídeo 5 Mbit/s, bulk 3 Mbit/s/cliente |
 | sc | `vnf-scheduler` | HTB a 9,5 Mbit/s na saída para o gargalo: EF prioritário, AF4 5 Mbit/s, BE 2 Mbit/s, LE 0,5 Mbit/s, todos com empréstimo | — |
 
-Os valores podem mudar-se por variável de ambiente (p. ex. `EF_RATE=2mbit vnf-policer` dentro do contentor); é por aí que o controlador vai atuar.
+Os valores podem mudar-se por variável de ambiente (p. ex. `EF_RATE=2mbit vnf-policer` dentro do contentor). O controlador muda-os a quente, sem reiniciar a VNF: cada token bucket do policer tem um índice fixo (10 EF, 20 AF41, 30–32 bulk).
 
 > A firewall usa uma bridge em vez de `tc mirred` porque o `tc` corre antes do netfilter e o nftables nunca veria os pacotes. Separar AF41 de AF42 por precedência de descarte no scheduler exigiria GRED com `dsmark`, que saiu do kernel na versão 6.3; AF42 fica como marca (visível nos contadores e para o controlador).
 
@@ -194,6 +194,54 @@ Utilizadores de demonstração (um por cliente): `voip`, `video`, `web`, `bulk1`
 
 Novos contadores da firewall: `portal` (tráfego para o portal), `sem_sessao` (clientes sem sessão ou com IP falsificado), `sessao_terminada` (respostas para quem perdeu a sessão). O conjunto `suspeitos` junta as origens bloqueadas acima de 500 pacotes/s, para o controlador (ataque A1).
 
+## Controlador (configuração C3)
+
+`controlador/controlador.py` corre no host da VM, fora do caminho dos pacotes, e fecha o ciclo **medir → decidir → atuar** a cada segundo. A C3 é a C2 mais o controlador e o controlo de acesso.
+
+```
+            sFlow (1 em 64)                      contadores (docker exec / ovs-ofctl)
+ ovs-sn, sw-acesso ──────▶  coletor  ┐        ┌── policer, scheduler, fw (suspeitos), portas do sw-acesso
+                                     ▼        ▼
+                              politica.py (QoS com histerese, detetores de flood)
+                                     │
+        ┌────────────────────────────┼─────────────────────────────┬──────────────────────┐
+        ▼                            ▼                             ▼                      ▼
+ tc actions replace (policer)   tc class change (HTB)   OpenFlow drop no ovs-sn   meter no sw-acesso
+        QoS dinâmico                                         (A1)                     (A2)
+```
+
+**QoS dinâmico** (`controlador/politica.py`), sempre a partir dos valores da C2 e sem reiniciar as VNFs (o policer tem índices fixos e muda-se com `tc actions replace`; o HTB com `tc class change`):
+
+| Parâmetro | Sobe quando | Desce quando | Limites |
+|---|---|---|---|
+| Bulk por cliente (policer) | há folga (9,5 − EF − AF4 − BE, pelo pico dos últimos 10 s) e poucos clientes bulk ativos; +1 Mbit/s a cada 3 s | logo que as classes prioritárias pedem mais | 3 (contrato da C2) a 9,5 Mbit/s |
+| EF (policer + tecto HTB) | o policer descarta VoIP 2 s seguidos (mais chamadas do que o contrato); +0,25 | o uso fica abaixo de metade durante 10 s | 1 a 2 Mbit/s |
+| AF4 (policer + garantia HTB) | mais de 5% do vídeo remarcado AF42 durante 3 s; +0,5 | sem excesso e com pouco uso durante 10 s | 5 a 7 Mbit/s |
+| BE (garantia HTB) | volta a 2 quando há espaço | encolhe só para caber o EF/AF4 | ≥ 1 Mbit/s; EF+AF4+BE+LE ≤ 9 |
+
+**Floods**, com dois detetores independentes (cada evento diz qual viu primeiro):
+
+| Ataque | sFlow | Contadores exatos | Ação |
+|---|---|---|---|
+| A1: origem externa a inundar os clientes | > 2000 pacotes/s de uma origem que não é um dos servidores, 2 s seguidos, à entrada do ovs-sn | origem no conjunto `suspeitos` da fw (bloqueada a > 500 pacotes/s) | regra `drop` no ovs-sn para a origem, antes de qualquer VNF; `idle_timeout=10`: sai sozinha 10 s depois de o ataque parar |
+| A2: cliente comprometido a inundar para fora | > 4 Mbit/s ou > 3000 pacotes/s vindos da porta do cliente, 2 s seguidos | o mesmo pelos contadores da porta no sw-acesso | **meter OpenFlow de 1 Mbit/s** na porta do cliente durante 30 s (`--a2 quarentena`: drop); depois volta a avaliar |
+
+O controlador também corre o gestor de sessões do controlo de acesso (por isso não se corre `make sessoes` ao mesmo tempo); no A2, o evento diz que utilizador tinha sessão naquele IP.
+
+```bash
+make controlador                 # C3: cadeia + portal + controlador (fica a correr; Ctrl+C desliga)
+make teste-controlador           # bulk, EF, A1, A1 lento, A2 e desligar, com tráfego real (~3 min)
+make teste-controlador SO=a1,a2  # só alguns
+make cenario CONFIG=C2,C3        # o cenário das 4 classes com e sem controlador
+make unitarios                   # política e sFlow, sem rede
+```
+
+Na VM, opções: `sudo /opt/core/venv/bin/python controlador/controlador.py --a2 quarentena --sem-sessoes --registo /tmp/ctl.csv`.
+
+Saídas: eventos em `/tmp/qosi/eventos.jsonl` (também no ecrã), estado atual em `/tmp/qosi/controlador.json` e métricas Prometheus em `http://<vm>:9102/metrics` (`/estado` dá o JSON). Na C3, cada execução do `make cenario` guarda também `controlador.csv` (parâmetros e taxas a cada segundo) e `eventos.jsonl`.
+
+Ao desligar, o controlador apaga as regras e os meters que criou, desliga o sFlow e repõe os parâmetros da C2.
+
 ## Monitorização
 
 `make monitor` arranca o exportador (`monitor/exportador.py`) em `http://<vm>:9101/metrics`, no formato do Prometheus: contadores da firewall, de cada regra do classifier e do policer, das classes do scheduler, da fila do gargalo e das regras OpenFlow do ovs-sn. O Prometheus e o Grafana vêm a seguir, a ler daqui.
@@ -205,8 +253,10 @@ Vagrantfile               VM Ubuntu 24.04
 provision/provision.sh    instala CORE, OVS, Docker, ferramentas e módulos do kernel
 vnf/                      imagem das VNFs (qosi/vnf) e os scripts de cada função (vnf/bin)
 topologias/               cadeia_minima.py (validação) e topologia.py (topologia completa)
-testes/                   gerador de tráfego (trafego.py), testes E1 das VNFs (e1.py) e do controlo de acesso (acesso.py)
+testes/                   gerador de tráfego (trafego.py), testes E1 (e1.py), controlo de acesso (acesso.py),
+                          controlador (controlador.py) e unitários (test_*.py)
 acesso/                   portal cativo, gestor de sessões, cliente e credenciais
+controlador/              controlador C3: coletor sFlow, política, atuadores, OVS
 monitor/                  exportador de métricas para o Prometheus
 scripts/                  verificação do ambiente e utilitários
 docs/                     proposta e notas

@@ -45,6 +45,7 @@ class Estimativa:
     bytes: float = 0.0
     destinos: set = field(default_factory=set)
     protos: set = field(default_factory=set)
+    por_destino: dict = field(default_factory=dict)   # ip de destino -> pacotes estimados
 
     def pps(self, dt: float) -> float:
         return self.pacotes / dt if dt > 0 else 0.0
@@ -164,6 +165,7 @@ class ColetorSFlow:
         e.bytes += a.taxa * a.tamanho
         if a.ip_destino:
             e.destinos.add(a.ip_destino)
+            e.por_destino[a.ip_destino] = e.por_destino.get(a.ip_destino, 0) + a.taxa
         e.protos.add(a.proto)
 
     def janela(self) -> tuple:

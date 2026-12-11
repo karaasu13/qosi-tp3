@@ -2,7 +2,7 @@
 # (vagrant ssh), por isso basta "make topologia" ou "make gui" na pasta do repo.
 PY := sudo /opt/core/venv/bin/python
 SESSAO := 10
-TARGETS := ajuda verificar imagem teste manter topologia parar gui cenario baseline cadeia transparente e1 acesso sessoes controlador teste-controlador unitarios monitor limpar
+TARGETS := ajuda verificar imagem teste manter topologia parar gui cenario baseline cadeia transparente e1 acesso sessoes controlador teste-controlador calibracao unitarios monitor limpar
 CONFIG ?= C0
 DURACAO ?= 30
 REP ?= 1
@@ -40,6 +40,7 @@ ajuda:
 	@echo "make acesso     - teste do controlo de acesso (login, sessões, expiração)"
 	@echo "make controlador - C3: cadeia + controlo de acesso + controlador (fica a correr)"
 	@echo "make teste-controlador - teste do controlador (QoS dinâmico, A1, A2) com tráfego"
+	@echo "make calibracao - mede tráfego normal e ataques e confirma os limiares (~5 min; SO=fases)"
 	@echo "make unitarios  - testes unitários da política do controlador e do sFlow"
 	@echo "make monitor    - exportador de métricas em http://<vm>:9101/metrics"
 	@echo "make limpar     - remove sessões/contentores/bridges que tenham ficado"
@@ -116,6 +117,11 @@ controlador: dependencias
 teste-controlador: imagem dependencias
 	@$(TOPOLOGIA_LIGADA) || $(MAKE) --no-print-directory topologia
 	$(PY) testes/controlador.py $(if $(SO),--so $(SO))
+
+calibracao: imagem dependencias
+	@dpkg -s python3-matplotlib >/dev/null 2>&1 || sudo apt-get install -y -q python3-matplotlib
+	@$(TOPOLOGIA_LIGADA) || $(MAKE) --no-print-directory topologia
+	$(PY) testes/calibracao.py $(if $(SO),--so $(SO))
 
 unitarios:
 	python3 -m unittest discover -s testes -p 'test_*.py' -v

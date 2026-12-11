@@ -38,7 +38,9 @@ NOMES = {   # rótulo de cada grupo, por grandeza
     "af42_frac": {"normal": "vídeo 4 Mbit/s", "alvo": "vídeo 6,5 Mbit/s"},
 }
 NOMES_A2 = {"normal": "clientes normais\n(com upload)", "alvo": "flood A2"}
-LOG = {"a1_sflow_pps", "fw_bloqueados_pps", "a2_mbps", "a2_pps", "a2_norm", "a2_sflow_norm"}
+NOMES["a2_resposta"] = NOMES["a2_sflow_resposta"] = {"normal": "upload TCP\nlegítimo", "alvo": "flood A2"}
+LOG = {"a1_sflow_pps", "fw_bloqueados_pps", "a2_mbps", "a2_pps", "a2_norm", "a2_regra", "a2_sflow_regra",
+       "a2_resposta", "a2_sflow_resposta"}
 
 
 def grupos(d: Path) -> dict:
@@ -57,7 +59,7 @@ def grupos(d: Path) -> dict:
 
 
 def painel(ax, g: str, dados: dict) -> None:
-    lim, desc, decide = cal.LIMIARES[g]
+    lim, desc, decide, _ = cal.LIMIARES[g]
     nomes = NOMES.get(g, NOMES_A2)
     ordem = [c for c in ("normal", "outro", "alvo") if dados.get(c)]
     rnd = random.Random(1)

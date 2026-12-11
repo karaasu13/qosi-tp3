@@ -83,10 +83,11 @@ class Opcoes:
     sessoes: bool = True
     amostragem: int = 64            # sFlow: 1 em cada N pacotes
     porta_sflow: int = 6343
-    a1_pps: float = 2000            # sFlow: pacotes/s de uma origem externa para ser flood
+    a1_pps: float = 5000            # sFlow: pacotes/s de uma origem externa para ser flood
     a1_idle: int = 10               # s sem pacotes até o bloqueio sair
     a2_mbps: float = 4.0            # débito ascendente de um cliente para ser flood
     a2_pps: float = 3000            # ou pacotes/s (floods de pacotes pequenos)
+    a2_resposta: float = 0.1        # ... e recebe menos de 1 pacote por cada 10 que envia
     a2_modo: str = "limitar"        # limitar (meter) | quarentena (drop)
     a2_kbps: int = 1000
     a2_duracao: int = 30
@@ -110,6 +111,7 @@ class Controlador:
         self.ac = Bridge(topo.bridge("sw-acesso"))
         self.dev_r2 = topo.porta("ovs-sn", topo.PORTA["r2"])
         self.dev_cli = {cli: topo.porta("sw-acesso", k) for k, cli in enumerate(topo.CLIENTES, start=1)}
+        self.dev_up = topo.porta("sw-acesso", 0)     # sw-acesso -> ovs-sn (o tráfego para os clientes entra aqui)
         self.ip_cli = {cli: f"10.0.0.{h}" for cli, h in topo.CLIENTES.items()}
         self.servidores = {f"{r}.{h}" for n, (r, h, _) in topo.SERVIDORES.items() if n != "atacante"}
         self.politica = PoliticaQoS(self.op.base)
@@ -141,6 +143,7 @@ class Controlador:
         self.if_r2 = ifindex(self.dev_r2)
         self.of_r2 = self.sn.ofport(self.dev_r2)
         self.if_cli = {ifindex(d): cli for cli, d in self.dev_cli.items()}
+        self.if_up = ifindex(self.dev_up)
         self.of_cli = {cli: self.ac.ofport(d) for cli, d in self.dev_cli.items()}
         self.cli_of = {v: k for k, v in self.of_cli.items()}
         # restos de uma execução anterior que não terminou bem
@@ -349,26 +352,40 @@ class Controlador:
             for cli, of in self.of_cli.items():
                 a, b = ant[1].get(of), est.get(of)
                 if a and b and dtp > 0:
+                    env = b["rx_pkts"] - a["rx_pkts"]          # pacotes que o cliente enviou
+                    rec = b["tx_pkts"] - a["tx_pkts"]          # pacotes que lhe foram entregues
                     mbps = (b["rx_bytes"] - a["rx_bytes"]) * 8 / dtp / 1e6
-                    pps = (b["rx_pkts"] - a["rx_pkts"]) / dtp
-                    cont[cli] = max(mbps / op.a2_mbps, pps / op.a2_pps)
-                    info[cli] = {"mbps": round(mbps, 2), "pps": round(pps)}
+                    pps = env / dtp
+                    resp = rec / env if env > 0 else 1.0
+                    cont[cli] = self._a2_valor(mbps, pps, resp)
+                    info[cli] = {"mbps": round(mbps, 2), "pps": round(pps), "resposta": round(resp, 3)}
         por_cli = {}
         for (entrada, origem), e in amostras.items():
             cli = self.if_cli.get(entrada)
             if cli:
-                x = por_cli.setdefault(cli, {"mbps": 0.0, "pps": 0.0, "destinos": set(), "protos": set()})
+                x = por_cli.setdefault(cli, {"mbps": 0.0, "pps": 0.0, "destinos": set(), "protos": set(),
+                                             "enviados": 0.0, "por_destino": {}})
                 x["mbps"] += e.mbps(dt)
                 x["pps"] += e.pps(dt)
+                x["enviados"] += e.pacotes
                 x["destinos"] |= e.destinos
                 x["protos"] |= e.protos
+                for d, n in e.por_destino.items():
+                    x["por_destino"][d] = x["por_destino"].get(d, 0) + n
         for cli, x in por_cli.items():
-            sfl[cli] = max(x["mbps"] / op.a2_mbps, x["pps"] / op.a2_pps)
+            # resposta pelo sFlow: pacotes vindos dos destinos deste cliente para ele, amostrados
+            # à entrada do sw-acesso (cada pacote só passa lá uma vez), / pacotes que ele enviou
+            ip = self.ip_cli[cli]
+            rec = sum(e.por_destino.get(ip, 0) for (ent, orig), e in amostras.items()
+                      if ent == self.if_up and orig in x["por_destino"])
+            x["resposta"] = rec / x["enviados"] if x["enviados"] else 1.0
+            sfl[cli] = self._a2_valor(x["mbps"], x["pps"], x["resposta"])
         novos_c = self.det_a2_cont.passo(cont)
         novos_s = self.det_a2_sflow.passo(sfl)
         self.obs["a2"] = {
             "contadores": info,
-            "sflow": {c: {"mbps": round(x["mbps"], 3), "pps": round(x["pps"], 1)} for c, x in por_cli.items()},
+            "sflow": {c: {"mbps": round(x["mbps"], 3), "pps": round(x["pps"], 1),
+                          "resposta": round(x["resposta"], 3)} for c, x in por_cli.items()},
             "confirmados": sorted(self.det_a2_cont.confirmadas | self.det_a2_sflow.confirmadas)}
         if not self.op.atuar:
             return
@@ -392,6 +409,14 @@ class Controlador:
                              cliente=cli)
         for cli, x in self.limitados.items():
             x["atual"] = info.get(cli, {})
+
+    def _a2_valor(self, mbps: float, pps: float, resposta: float) -> float:
+        """Valor normalizado do A2 (1 = limiar): débito ou pacotes/s acima do limiar e quase
+        sem resposta. Um upload legítimo (TCP) enche a ligação tanto como um flood, mas recebe
+        ACKs (~1 por cada 2 segmentos); um flood para uma porta que não responde não recebe nada."""
+        if resposta >= self.op.a2_resposta:
+            return 0.0
+        return max(mbps / self.op.a2_mbps, pps / self.op.a2_pps)
 
     def _limitar(self, cli: str, agora: float, cont: dict, sfl: dict) -> None:
         op, of = self.op, self.of_cli[cli]
@@ -425,6 +450,8 @@ class Controlador:
                          f"A2: {cli} ({self.ip_cli[cli]}{', utilizador ' + utilizador if utilizador else ''}) "
                          f"a enviar {cont.get('mbps', 0):g} Mbit/s / {cont.get('pps', 0)} pps"
                          + (f" para {dest} ({pr})" if dest else "")
+                         + (f", quase sem resposta ({cont['resposta']:.0%} dos pacotes de volta)"
+                            if "resposta" in cont else "")
                          + f": {oque} no sw-acesso durante {op.a2_duracao} s (detetado primeiro por {quem})",
                          cliente=cli, ip=self.ip_cli[cli], modo=modo, detetor=quem,
                          detetores={k: round(v - agora, 3) for k, v in dets.items()}, **cont)

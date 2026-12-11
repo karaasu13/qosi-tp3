@@ -19,9 +19,11 @@ contadores do policer e ajusta:
         o que o AF4 tiver acima do contrato: se a subida não cabe nas garantias, o AF4
         devolve o que for preciso (nunca abaixo do contrato da C2).
   AF4   débito do policer e garantia do scheduler para o vídeo. Sobe quando o vídeo
-        pede mais do que o contrato: usa pelo menos 90% dele e há pacotes a ser
-        remarcados AF42 (remarcação com o débito bem abaixo do contrato são rajadas,
-        que um débito maior não resolve). Desce quando o vídeo deixa de precisar.
+        pede mais do que o contrato: usa pelo menos o contrato e há pacotes a ser
+        remarcados AF42 (remarcação com o débito abaixo do contrato são rajadas, que
+        um débito maior não resolve; calibrado em testes/calibracao.py: o vídeo de
+        4 Mbit/s chega a 0,89 do contrato, o de 6,5 fica acima de 1,3). Desce quando o
+        vídeo deixa de precisar.
   BE    a garantia da web encolhe (até 1 Mbit/s) só para caber o que o EF e o AF4
         pediram; a soma das garantias nunca passa de 9 Mbit/s (0,5 abaixo dos 9,5
         do scheduler).
@@ -82,7 +84,7 @@ class PoliticaQoS:
                  bulk_max: float = TOTAL, bulk_passo: float = 1.0, bulk_subir_s: int = 3,
                  ef_max: float = 2.0, ef_passo: float = 0.25, ef_subir_s: int = 2, ef_descer_s: int = 10,
                  af4_max: float = 7.0, af4_passo: float = 0.5, af4_subir_s: int = 3,
-                 af4_descer_s: int = 10, af42_limiar: float = 0.05, af4_uso_min: float = 0.9,
+                 af4_descer_s: int = 10, af42_limiar: float = 0.05, af4_uso_min: float = 1.0,
                  be_min: float = 1.0, bulk_ativo_pps: float = 20, bulk_janela_pico: int = 10):
         self.base = base or Parametros()
         self.p = Parametros(**self.base.dict())

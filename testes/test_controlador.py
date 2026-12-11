@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "controlador"))
 
 from politica import SOMA_GARANTIAS, DetetorLimiar, Medida, PoliticaQoS  # noqa: E402
-from sflow import interpretar  # noqa: E402
+from sflow import Amostra, ColetorSFlow, interpretar  # noqa: E402
 
 
 def medida(ef=0.08, af4=0.0, be=0.0, le=0.0, ef_desc=0, af41=0, af42=0, bulk=None):
@@ -168,6 +168,19 @@ class SFlow(unittest.TestCase):
         (a,) = interpretar(dg)
         self.assertEqual((a.entrada, a.taxa, a.ip_origem, a.ip_destino, a.proto, a.porta_destino),
                          (29, 64, "10.1.9.66", "10.0.0.13", 17, 9999))
+
+    def test_agrega_por_destino(self):
+        """A resposta do A2 compara os pacotes de cada destino para o cliente com os enviados."""
+        c = ColetorSFlow()
+        for _ in range(10):      # cliente -> servidor (porta do cliente, ifindex 5)
+            c.registar(Amostra(5, 0, 64, 1242, ip_origem="10.0.0.23", ip_destino="10.1.3.10", proto=6))
+        for _ in range(5):       # ACKs servidor -> cliente (uplink do sw-acesso, ifindex 9)
+            c.registar(Amostra(9, 0, 64, 66, ip_origem="10.1.3.10", ip_destino="10.0.0.23", proto=6))
+        dt, agg = c.janela()
+        env = agg[(5, "10.0.0.23")]
+        rec = agg[(9, "10.1.3.10")].por_destino["10.0.0.23"]
+        self.assertEqual(env.por_destino, {"10.1.3.10": 640})
+        self.assertAlmostEqual(rec / env.pacotes, 0.5)
 
 
 if __name__ == "__main__":

@@ -60,16 +60,22 @@ PAUSA_S = 4        # silêncio entre fases
 # os do controlador (Opcoes) e da firewall (SUSPEITO_PPS em vnf/bin/vnf-firewall).
 # decide=False: a grandeza sozinha não decide (entra numa regra com outra) e é
 # mostrada para se ver porquê; não conta para o resultado final.
+# sentido: "acima" = o alvo passa o limiar; "abaixo" = o alvo fica abaixo dele.
+RESPOSTA = 0.1     # Opcoes.a2_resposta
 LIMIARES = {
-    "a1_sflow_pps":   (2000, "A1 (sFlow): pacotes/s de uma origem à entrada do ovs-sn", True),
-    "fw_bloqueados_pps": (500, "Firewall: pacotes/s bloqueados de uma origem (conjunto suspeitos)", True),
-    "a2_mbps":        (4.0, "A2: Mbit/s enviados por um cliente (parte da regra a2_norm)", False),
-    "a2_pps":         (3000, "A2: pacotes/s enviados por um cliente (parte da regra a2_norm)", False),
-    "a2_norm":        (1.0, "A2: max(Mbit/s / 4, pacotes/s / 3000), contadores da porta", True),
-    "a2_sflow_norm":  (1.0, "A2: o mesmo, estimado pelo sFlow", True),
-    "ef_descartes_s": (0.0, "EF: pacotes VoIP descartados por segundo pelo policer", True),
-    "af4_uso":        (0.9, "AF4: débito do vídeo / contrato (5 Mbit/s)", True),
-    "af42_frac":      (0.05, "AF4: fração remarcada AF42 (só sobe com af4_uso >= 0,9)", False),
+    "a1_sflow_pps":   (5000, "A1 (sFlow): pacotes/s de uma origem à entrada do ovs-sn", True, "acima"),
+    "fw_bloqueados_pps": (100, "Firewall: pacotes/s bloqueados de uma origem (conjunto suspeitos)", True, "acima"),
+    "a2_mbps":        (4.0, "A2: Mbit/s enviados por um cliente", False, "acima"),
+    "a2_pps":         (3000, "A2: pacotes/s enviados por um cliente", False, "acima"),
+    "a2_norm":        (1.0, "A2: max(Mbit/s / 4, pacotes/s / 3000), sem olhar à resposta", False, "acima"),
+    "a2_resposta":    (RESPOSTA, "A2: pacotes recebidos / enviados, nos segundos com a2_norm >= 1", True, "abaixo"),
+    "a2_regra":       (1.0, "A2 (contadores): a2_norm se a resposta < 0,1, senão 0", True, "acima"),
+    "a2_sflow_resposta": (RESPOSTA, "A2 (sFlow): resposta, nos segundos com débito acima do limiar", True,
+                          "abaixo"),
+    "a2_sflow_regra": (1.0, "A2 (sFlow): o mesmo que a2_regra, estimado pelo sFlow", True, "acima"),
+    "ef_descartes_s": (0.0, "EF: pacotes VoIP descartados por segundo pelo policer", True, "acima"),
+    "af4_uso":        (1.0, "AF4: débito do vídeo / contrato (5 Mbit/s)", True, "acima"),
+    "af42_frac":      (0.05, "AF4: fração remarcada AF42 (só sobe com af4_uso >= 1)", False, "acima"),
 }
 
 
@@ -108,11 +114,20 @@ def valores(o: dict):
         yield "fw_bloqueados_pps", "fw", fw.get("bloqueados", 0)
     a2 = o.get("a2", {})
     for cli, x in a2.get("contadores", {}).items():
+        norm = max(x["mbps"] / 4.0, x["pps"] / 3000)
         yield "a2_mbps", cli, x["mbps"]
         yield "a2_pps", cli, x["pps"]
-        yield "a2_norm", cli, max(x["mbps"] / 4.0, x["pps"] / 3000)
+        yield "a2_norm", cli, norm
+        if "resposta" in x:
+            if norm >= 1:
+                yield "a2_resposta", cli, x["resposta"]
+            yield "a2_regra", cli, norm if x["resposta"] < RESPOSTA else 0.0
     for cli, x in a2.get("sflow", {}).items():
-        yield "a2_sflow_norm", cli, max(x["mbps"] / 4.0, x["pps"] / 3000)
+        norm = max(x["mbps"] / 4.0, x["pps"] / 3000)
+        if "resposta" in x:
+            if norm >= 1:
+                yield "a2_sflow_resposta", cli, x["resposta"]
+            yield "a2_sflow_regra", cli, norm if x["resposta"] < RESPOSTA else 0.0
     q = o.get("qos")
     if q:
         yield "ef_descartes_s", "ef", q["ef_descartes_s"]
@@ -139,21 +154,30 @@ def analisar(d: Path) -> list:
             if c:
                 grupos.setdefault(g, {}).setdefault(c, []).append((o["fase"], k, v))
     linhas = []
-    for g, (lim, desc, decide) in LIMIARES.items():
+    for g, (lim, desc, decide, sentido) in LIMIARES.items():
         n = [v for _, _, v in grupos.get(g, {}).get("normal", [])]
         a = [v for _, _, v in grupos.get(g, {}).get("alvo", [])]
         ou = [v for _, _, v in grupos.get(g, {}).get("outro", [])]
-        n_max, a_p10, a_med = max(n, default=float("nan")), pct(a, 10), pct(a, 50)
-        # ef_descartes: limiar 0 (qualquer descarte); margem como razão não faz sentido
-        if lim > 0:
-            m_baixo = lim / n_max if n_max > 0 else float("inf")
-            m_cima = a_p10 / lim if a else float("nan")
+        a_med = pct(a, 50)
+        if sentido == "abaixo":
+            # o alvo tem de ficar abaixo: pior normal = o mais baixo, pior alvo = p90
+            n_max, a_p10 = min(n, default=float("nan")), pct(a, 90)
+            m_baixo = n_max / lim if n else float("nan")
+            m_cima = lim / a_p10 if a and a_p10 > 0 else float("inf")
+            separa = bool(n and a) and a_p10 < lim <= n_max
+            quem = min(grupos.get(g, {}).get("normal", []), key=lambda x: x[2], default=("", "", 0))
         else:
-            m_baixo, m_cima = (float("inf") if n_max == 0 else 0.0), (float("inf") if a_p10 > 0 else 0.0)
-        separa = bool(n and a) and n_max <= lim < a_p10
-        quem = max(grupos.get(g, {}).get("normal", []), key=lambda x: x[2], default=("", "", 0))
+            n_max, a_p10 = max(n, default=float("nan")), pct(a, 10)
+            # ef_descartes: limiar 0 (qualquer descarte); margem como razão não faz sentido
+            if lim > 0:
+                m_baixo = lim / n_max if n_max > 0 else float("inf")
+                m_cima = a_p10 / lim if a else float("nan")
+            else:
+                m_baixo, m_cima = (float("inf") if n_max == 0 else 0.0), (float("inf") if a_p10 > 0 else 0.0)
+            separa = bool(n and a) and n_max <= lim < a_p10
+            quem = max(grupos.get(g, {}).get("normal", []), key=lambda x: x[2], default=("", "", 0))
         linhas.append({
-            "grandeza": g, "descricao": desc, "limiar": lim, "decide": decide,
+            "grandeza": g, "descricao": desc, "limiar": lim, "decide": decide, "sentido": sentido,
             "normal_n": len(n), "normal_p99": round(pct(n, 99), 3), "normal_max": round(n_max, 3),
             "normal_max_em": f"{quem[0]}/{quem[1]}" if n else "",
             "alvo_n": len(a), "alvo_p10": round(a_p10, 3), "alvo_mediana": round(a_med, 3),
@@ -166,7 +190,9 @@ def analisar(d: Path) -> list:
         w.writerows(linhas)
     txt = [f"Calibração dos limiares ({d.name})", "",
            "margem_normal = limiar / máximo do normal; margem_alvo = p10 do alvo / limiar "
-           "(> 1 dos dois lados: o limiar separa); (i) = informativo, não decide sozinho", ""]
+           "(> 1 dos dois lados: o limiar separa); (i) = informativo, não decide sozinho.",
+           "Nas grandezas em que o alvo fica abaixo do limiar (resposta), 'normal máx' é o mínimo do "
+           "normal e 'alvo p10' é o p90 do alvo.", ""]
     for x in linhas:
         txt.append(f"{('OK ' if x['separa'] else 'NÃO') if x['decide'] else '(i)'} {x['grandeza']}: limiar {x['limiar']:g}  |  normal máx "
                    f"{x['normal_max']:g} ({x['normal_max_em']}), p99 {x['normal_p99']:g}  |  alvo p10 "

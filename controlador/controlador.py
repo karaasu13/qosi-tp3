@@ -95,6 +95,11 @@ class Opcoes:
     porta_metricas: int = 9102
     registo: Path = None            # CSV com os parâmetros e as taxas a cada segundo
     base: Parametros = field(default_factory=Parametros)
+    # calibração (testes/calibracao.py): atuar=False mede e deteta mas não muda nada
+    # (sem regras, meters nem alterações ao QoS); observador recebe a cada passo o
+    # que foi medido (dict), para comparar o tráfego normal com os ataques
+    atuar: bool = True
+    observador: object = None
 
 
 class Controlador:
@@ -120,6 +125,8 @@ class Controlador:
         self.contagem = {"alteracoes": 0, "A1": 0, "A2": 0}
         self.anterior = None
         self.portas_ant = None
+        self.fw_ant = None
+        self.obs = {}
         self.estado = {}
         self.qos_ativo = False
         self._parar = threading.Event()
@@ -202,9 +209,13 @@ class Controlador:
 
     def passo(self) -> None:
         agora = time.time()
+        self.obs = {"t": round(agora, 3)}
         dt, amostras = self.coletor.janela() if self.op.floods else (self.op.periodo, {})
+        self.obs["dt"] = round(dt, 3)
         medidas = self._medir_vnfs(dt) if self.op.qos else None
-        if medidas is not None and self.qos_ativo:
+        if medidas is not None:
+            self._observar_qos(medidas)
+        if medidas is not None and self.qos_ativo and self.op.atuar:
             self._qos(medidas)
         elif self.op.qos and not self.qos_ativo and self.atuador.ler_police(10) > 0:
             self.qos_ativo = True   # as VNFs passaram a modo cadeia depois do arranque
@@ -214,6 +225,27 @@ class Controlador:
             self._a1(dt, amostras, agora)
             self._a2(dt, amostras, agora)
         self._publicar(agora, dt, amostras, medidas)
+        if self.op.observador:
+            self._observar_fw(agora)
+            self.op.observador(self.obs)
+
+    def _observar_qos(self, m: Medida) -> None:
+        self.obs["qos"] = {
+            "taxa_mbps": {c: round(v, 4) for c, v in m.taxa.items()},
+            "ef_descartes_s": round(m.ef_descartes / m.dt, 2) if m.dt > 0 else 0,
+            "af42_frac": round(m.af42_pacotes / m.af41_pacotes, 4) if m.af41_pacotes else 0.0,
+            "af4_uso": round(m.taxa.get("af4", 0) / self.politica.p.af4, 4),
+        }
+
+    def _observar_fw(self, agora: float) -> None:
+        """Pacotes/s de cada contador da firewall (para calibrar o SUSPEITO_PPS)."""
+        try:
+            c = cnt.firewall(self._ex_txt)
+        except (ValueError, TypeError):
+            return
+        ant, self.fw_ant = self.fw_ant, (agora, c)
+        if ant and agora > ant[0]:
+            self.obs["fw_pps"] = {k: round((v - ant[1].get(k, 0)) / (agora - ant[0]), 1) for k, v in c.items()}
 
     # ================================================================ QoS
     def _medir_vnfs(self, dt: float):
@@ -258,6 +290,8 @@ class Controlador:
         externos = {ip: v for ip, v in pps.items()
                     if ip not in self.servidores and not self._na_rede_clientes(ip)}
         por_sflow = self.det_a1.passo(externos)
+        self.obs["a1"] = {"pps_por_origem": {ip: round(v, 1) for ip, v in pps.items()},
+                          "externos": sorted(externos)}
         try:
             suspeitos = {ip for ip, _ in cnt.conjunto(self._ex_txt, "suspeitos")
                          if not self._na_rede_clientes(ip)}
@@ -267,6 +301,9 @@ class Controlador:
             self.primeiro.setdefault(("A1", ip), {}).setdefault("sflow", agora)
         for ip in suspeitos:
             self.primeiro.setdefault(("A1", ip), {}).setdefault("firewall", agora)
+        self.obs["a1"].update(suspeitos=sorted(suspeitos), confirmados_sflow=sorted(self.det_a1.confirmadas))
+        if not self.op.atuar:
+            return
         for ip in (por_sflow | suspeitos) - set(self.bloqueios):
             dets = self.primeiro.get(("A1", ip), {})
             quem = quem_primeiro(dets)
@@ -329,6 +366,12 @@ class Controlador:
             sfl[cli] = max(x["mbps"] / op.a2_mbps, x["pps"] / op.a2_pps)
         novos_c = self.det_a2_cont.passo(cont)
         novos_s = self.det_a2_sflow.passo(sfl)
+        self.obs["a2"] = {
+            "contadores": info,
+            "sflow": {c: {"mbps": round(x["mbps"], 3), "pps": round(x["pps"], 1)} for c, x in por_cli.items()},
+            "confirmados": sorted(self.det_a2_cont.confirmadas | self.det_a2_sflow.confirmadas)}
+        if not self.op.atuar:
+            return
         for cli in novos_c:
             self.primeiro.setdefault(("A2", cli), {}).setdefault("contadores", agora)
         for cli in novos_s:

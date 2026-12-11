@@ -242,6 +242,17 @@ Saídas: eventos em `/tmp/qosi/eventos.jsonl` (também no ecrã), estado atual e
 
 Ao desligar, o controlador apaga as regras e os meters que criou, desliga o sFlow e repõe os parâmetros da C2.
 
+### Calibração dos limiares
+
+Os limiares acima foram escolhidos a partir da capacidade do gargalo e dos contratos; `make calibracao` confirma-os com medições. O controlador corre em modo de observação (mede e deteta, mas não bloqueia, não limita e não mexe no QoS) e o tráfego passa por fases: o cenário normal, um upload grande de um cliente, acessos negados ocasionais e um varrimento de portas de um host externo, os floods A1, A1 lento, A2 (pacotes grandes e pequenos), VoIP dentro e acima do contrato e vídeo a 4 e a 6,5 Mbit/s.
+
+Para cada limiar, `resultados/calibracao-<data>/resumo.txt` dá o máximo do tráfego normal, o nível do que deve apanhar (p10 e mediana) e as margens dos dois lados; `calibracao.png` mostra cada segundo medido com o limiar a tracejado.
+
+```bash
+make calibracao                  # todas as fases (~5 min)
+make calibracao SO=normal,a1     # só algumas
+```
+
 ## Monitorização
 
 `make monitor` arranca o exportador (`monitor/exportador.py`) em `http://<vm>:9101/metrics`, no formato do Prometheus: contadores da firewall, de cada regra do classifier e do policer, das classes do scheduler, da fila do gargalo e das regras OpenFlow do ovs-sn. O Prometheus e o Grafana vêm a seguir, a ler daqui.
@@ -254,7 +265,7 @@ provision/provision.sh    instala CORE, OVS, Docker, ferramentas e módulos do k
 vnf/                      imagem das VNFs (qosi/vnf) e os scripts de cada função (vnf/bin)
 topologias/               cadeia_minima.py (validação) e topologia.py (topologia completa)
 testes/                   gerador de tráfego (trafego.py), testes E1 (e1.py), controlo de acesso (acesso.py),
-                          controlador (controlador.py) e unitários (test_*.py)
+                          controlador (controlador.py), calibração dos limiares (calibracao*.py) e unitários (test_*.py)
 acesso/                   portal cativo, gestor de sessões, cliente e credenciais
 controlador/              controlador C3: coletor sFlow, política, atuadores, OVS
 monitor/                  exportador de métricas para o Prometheus

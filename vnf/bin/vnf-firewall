@@ -6,14 +6,31 @@
 # bridge Linux (br0) e filtra na família "bridge", que tem conntrack
 # (módulo nf_conntrack_bridge, carregado no host pela topologia).
 #
-# Regras:
+# Regras comuns aos dois modos:
 #   - ARP passa;
 #   - tráfego de ligações já estabelecidas (ou relacionadas) passa;
 #   - novas ligações só se começarem do lado dos clientes (eth1, 10.0.0.0/24);
-#   - tudo o resto é bloqueado (p. ex. o atacante a tentar chegar aos clientes).
+#   - tudo o resto é bloqueado (p. ex. um host externo sem autorização a tentar
+#     chegar aos clientes). Uma origem bloqueada acima de SUSPEITO_PPS pacotes/s
+#     entra no conjunto "suspeitos" (lido pelo controlador, ataque A1).
+#
+# Com AUTENTICACAO=1 (controlo de acesso com sessões):
+#   - só os clientes com sessão iniciada no portal passam; a sessão é o par
+#     MAC . IP no conjunto "autorizados", posto lá pelo gestor de sessões
+#     (acesso/sessoes.py) depois do login no portal cativo (PORTAL:PORTA_PORTAL);
+#   - o portal é a única coisa a que um cliente sem sessão consegue chegar;
+#   - cada pacote do cliente renova o tempo de inatividade da sessão (INATIVIDADE):
+#     um cliente parado perde a sessão sozinho, mesmo que o gestor esteja em baixo;
+#   - quando a sessão acaba, as ligações já abertas também deixam de passar;
+#   - um IP com sessão mas com outro MAC (IP falsificado) é bloqueado.
 set -e
 . /usr/local/bin/vnf-comum.sh
 REDE_CLIENTES=${REDE_CLIENTES:-10.0.0.0/24}
+AUTENTICACAO=${AUTENTICACAO:-0}
+PORTAL=${PORTAL:-10.0.0.1}
+PORTA_PORTAL=${PORTA_PORTAL:-8443}
+INATIVIDADE=${INATIVIDADE:-120s}
+SUSPEITO_PPS=${SUSPEITO_PPS:-500}
 
 limpar
 base
@@ -25,21 +42,60 @@ ip link set br0 up
 sysctl -qw net.bridge.bridge-nf-call-iptables=0 2>/dev/null || true
 sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null || true
 
+if [ "$AUTENTICACAO" = "1" ]; then
+  # portal cativo (alcançável sem sessão), clientes sem sessão e sessões que acabaram
+  ACESSO="
+    iifname \"eth1\" ip saddr $REDE_CLIENTES ip daddr $PORTAL tcp dport $PORTA_PORTAL counter name portal accept
+    iifname \"eth0\" ip saddr $PORTAL tcp sport $PORTA_PORTAL ip daddr $REDE_CLIENTES ct state established counter name portal accept
+    iifname \"eth1\" ip saddr $REDE_CLIENTES ether saddr . ip saddr != @autorizados counter name sem_sessao drop
+    iifname \"eth1\" ip saddr $REDE_CLIENTES update @autorizados { ether saddr . ip saddr timeout $INATIVIDADE }
+    iifname \"eth0\" ip daddr $REDE_CLIENTES ct state established,related ether daddr . ip daddr != @autorizados counter name sessao_terminada drop"
+else
+  ACESSO=""
+fi
+
 nft -f - <<EOF
 table bridge fw {
   counter estabelecidas {}
   counter novas_clientes {}
   counter invalidos {}
   counter bloqueados {}
+  counter portal {}
+  counter sem_sessao {}
+  counter sessao_terminada {}
+
+  # sessões: MAC . IP do cliente; o timeout de cada elemento é o de inatividade
+  set autorizados {
+    type ether_addr . ipv4_addr
+    flags dynamic, timeout
+  }
+  # medidor de débito por origem bloqueada; as que passam de $SUSPEITO_PPS pacotes/s
+  # vão para "suspeitos" (e saem 10 s depois de pararem)
+  set medidor {
+    type ipv4_addr
+    flags dynamic, timeout
+    timeout 10s
+  }
+  set suspeitos {
+    type ipv4_addr
+    flags dynamic, timeout
+    timeout 10s
+  }
 
   chain forward {
     type filter hook forward priority 0; policy drop;
     ether type arp accept
-    ct state established,related counter name estabelecidas accept
     ct state invalid counter name invalidos drop
+    $ACESSO
+    ct state established,related counter name estabelecidas accept
     iifname "eth1" ip saddr $REDE_CLIENTES ct state new counter name novas_clientes accept
+    update @medidor { ip saddr limit rate over $SUSPEITO_PPS/second burst $SUSPEITO_PPS packets } update @suspeitos { ip saddr }
     counter name bloqueados drop
   }
 }
 EOF
-echo "vnf-firewall: nftables (bridge, conntrack) ativo"
+if [ "$AUTENTICACAO" = "1" ]; then
+  echo "vnf-firewall: nftables (bridge, conntrack) ativo, com sessões (portal $PORTAL:$PORTA_PORTAL, inatividade $INATIVIDADE)"
+else
+  echo "vnf-firewall: nftables (bridge, conntrack) ativo"
+fi

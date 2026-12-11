@@ -156,6 +156,44 @@ Os valores podem mudar-se por variável de ambiente (p. ex. `EF_RATE=2mbit vnf-p
 
 **Cenário C2:** `make cenario CONFIG=C2`, ou os três de seguida com `make cenario CONFIG=C0,C1,C2`.
 
+## Controlo de acesso (firewall com sessões)
+
+Seguindo o feedback do docente, o tráfego bloqueado pela firewall não tem de vir de um atacante: pode ser só um cliente que ainda não iniciou sessão. Com `AUTENTICACAO=1`, a firewall passa a fazer **controlo de acesso**: um cliente da rede 10.0.0.0/24 só passa depois de iniciar sessão num **portal cativo**.
+
+```
+cliente ──HTTPS──▶ portal (r2, 10.0.0.1:8443) ──socket Unix──▶ gestor de sessões (host)
+                                                                  │ nft add element
+                                                                  ▼
+                              fw: conjunto "autorizados" = { MAC . IP  timeout 120s }
+```
+
+| Peça | Onde | O que faz |
+|---|---|---|
+| `vnf-firewall` (`AUTENTICACAO=1`) | VNF fw | Só aceita clientes cujo par **MAC . IP** está no conjunto `autorizados`; o portal é a única coisa alcançável sem sessão. Cada pacote do cliente renova o elemento (inatividade). Quando a sessão acaba, as ligações já abertas também deixam de passar. |
+| `acesso/portal.py` | r2 (gateway dos clientes) | Página de login em HTTPS (certificado auto-assinado em `/tmp/qosi/portal.crt`). Descobre o IP pela ligação e o MAC pela tabela ARP do r2, por isso um cliente não consegue abrir sessão por outro. |
+| `acesso/sessoes.py` | host da VM | Confere as credenciais (PBKDF2-SHA256 com sal, em `acesso/utilizadores.json`), cria a sessão e escreve no nftables da fw. Eventos em `/tmp/qosi/eventos.jsonl`. |
+| `acesso/cliente.py` | clientes | `login`, `renovar`, `estado`, `logout`; com `--manter` fica a renovar a sessão. |
+
+Uma sessão acaba por **logout**, **duração máxima** (900 s, renovável no portal), **inatividade** (120 s sem tráfego; quem apaga é o próprio nftables, por isso funciona mesmo com o gestor parado) ou por um **novo login do mesmo utilizador** noutro IP (uma sessão por utilizador). Cinco passwords erradas num minuto bloqueiam o IP durante 60 s. Se a fw for recarregada, o gestor repõe as sessões ativas; as sessões ficam guardadas em disco e sobrevivem a um reinício do gestor.
+
+```bash
+make sessoes          # cadeia com controlo de acesso + portal no r2 + gestor (fica a correr)
+make acesso           # teste: login, IP falsificado, logout, inatividade, duração, força bruta...
+make cadeia AUT=1     # só a cadeia com a fw em modo sessões e o portal (sem o gestor)
+```
+
+Num cliente (terminal do nó no `make gui`), com o gestor a correr:
+
+```bash
+python3 /vagrant/acesso/cliente.py login -u web -p qosi-web
+python3 /vagrant/acesso/cliente.py estado
+python3 /vagrant/acesso/cliente.py logout
+```
+
+Utilizadores de demonstração (um por cliente): `voip`, `video`, `web`, `bulk1`, `bulk2`, `bulk3`, com a password `qosi-<nome>`. Para gerir: `python3 acesso/sessoes.py utilizador adicionar|remover|listar NOME`.
+
+Novos contadores da firewall: `portal` (tráfego para o portal), `sem_sessao` (clientes sem sessão ou com IP falsificado), `sessao_terminada` (respostas para quem perdeu a sessão). O conjunto `suspeitos` junta as origens bloqueadas acima de 500 pacotes/s, para o controlador (ataque A1).
+
 ## Monitorização
 
 `make monitor` arranca o exportador (`monitor/exportador.py`) em `http://<vm>:9101/metrics`, no formato do Prometheus: contadores da firewall, de cada regra do classifier e do policer, das classes do scheduler, da fila do gargalo e das regras OpenFlow do ovs-sn. O Prometheus e o Grafana vêm a seguir, a ler daqui.
@@ -167,7 +205,8 @@ Vagrantfile               VM Ubuntu 24.04
 provision/provision.sh    instala CORE, OVS, Docker, ferramentas e módulos do kernel
 vnf/                      imagem das VNFs (qosi/vnf) e os scripts de cada função (vnf/bin)
 topologias/               cadeia_minima.py (validação) e topologia.py (topologia completa)
-testes/                   gerador de tráfego (trafego.py) e testes E1 das VNFs (e1.py)
+testes/                   gerador de tráfego (trafego.py), testes E1 das VNFs (e1.py) e do controlo de acesso (acesso.py)
+acesso/                   portal cativo, gestor de sessões, cliente e credenciais
 monitor/                  exportador de métricas para o Prometheus
 scripts/                  verificação do ambiente e utilitários
 docs/                     proposta e notas

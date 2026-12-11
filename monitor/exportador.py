@@ -4,6 +4,7 @@ Exportador de métricas do TP3 para o Prometheus (base do Monitor).
 
 Corre no host da VM, fora do caminho dos pacotes, e lê a cada pedido:
   - contadores das VNFs (firewall, regras do classifier e do policer, classes do scheduler);
+  - sessões ativas na firewall e origens suspeitas de flood;
   - fila e descartes do gargalo, nos dois sentidos;
   - pacotes por regra OpenFlow do ovs-sn (por onde o tráfego está a passar).
 
@@ -57,6 +58,9 @@ def recolher() -> str:
     try:
         for k, v in cnt.firewall(ex).items():
             m.add("qosi_fw_pacotes_total", v, contador=k)
+        # controlo de acesso: sessões na firewall e origens suspeitas (A1)
+        m.add("qosi_fw_sessoes_ativas", len(cnt.conjunto(ex, "autorizados")), "gauge")
+        m.add("qosi_fw_suspeitos", len(cnt.conjunto(ex, "suspeitos")), "gauge")
     except Exception:  # noqa: BLE001  (modo transparente: não há tabela)
         pass
     # classifier e policer

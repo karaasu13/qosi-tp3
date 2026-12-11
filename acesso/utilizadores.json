@@ -1,0 +1,32 @@
+{
+  "bulk1": {
+    "hash": "6ba0e502d5e60b782ccb162cccb405c14f2f534948e05ab9bdba52dcaccf6ee3",
+    "iteracoes": 200000,
+    "sal": "d46af7d59cd631d7e28bc426d8f12224"
+  },
+  "bulk2": {
+    "hash": "e7e815b7da931b227680e1a0b1a469668ac89b7ce8508a8bced232314e796926",
+    "iteracoes": 200000,
+    "sal": "37f58864371227d81db4aae0a2122732"
+  },
+  "bulk3": {
+    "hash": "9fcf29172823d7d787acdcc5358739f08958d43d09587c5dbf9d522b47551c49",
+    "iteracoes": 200000,
+    "sal": "a403db3ffaef87c84d3d884287b950ba"
+  },
+  "video": {
+    "hash": "281df8b3ec7d696c076afa587ec22aa911adcb86637d67183028eca2496d017b",
+    "iteracoes": 200000,
+    "sal": "13f49c5150480971a1c695949f81cc09"
+  },
+  "voip": {
+    "hash": "d7a9221aedbb7b63e0baeaff579b255a3fba78d240f919ccec49e887d1b017bf",
+    "iteracoes": 200000,
+    "sal": "6d44277c0e555b98930b9b0bd2b8b0a0"
+  },
+  "web": {
+    "hash": "af2a42322f0b58ef60c89f6785431b9593cdb68ba231adc0f374d2cf5b1a1064",
+    "iteracoes": 200000,
+    "sal": "3dcf6542c9dea55b1e357cd2f786ece8"
+  }
+}

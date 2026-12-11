@@ -31,6 +31,24 @@ def firewall(ex) -> dict:
     return res
 
 
+def conjunto(ex, nome: str) -> list:
+    """Elementos de um conjunto do nftables da firewall ("autorizados" ou "suspeitos").
+
+    autorizados -> [(mac, ip, segundos até expirar)]; suspeitos -> [(ip, segundos)]."""
+    out = ex("fw", f"nft -j list set bridge fw {nome}")
+    res = []
+    for o in json.loads(out or "{}").get("nftables", []):
+        for e in o.get("set", {}).get("elem", []):
+            el = e.get("elem", e) if isinstance(e, dict) else e
+            val = el.get("val", el) if isinstance(el, dict) else el
+            exp = el.get("expires", 0) if isinstance(el, dict) else 0
+            if isinstance(val, dict) and "concat" in val:
+                res.append((*val["concat"], exp))
+            else:
+                res.append((val, exp))
+    return res
+
+
 def filtros(ex, vnf: str, dev: str) -> dict:
     """{pref: {"pacotes", "descartes"}} dos filtros tc de ingress de `dev`.
 

@@ -215,8 +215,8 @@ Novos contadores da firewall: `portal` (tráfego para o portal), `sem_sessao` (c
 | Parâmetro | Sobe quando | Desce quando | Limites |
 |---|---|---|---|
 | Bulk por cliente (policer) | há folga (9,5 − EF − AF4 − BE, pelo pico dos últimos 10 s) e poucos clientes bulk ativos; +1 Mbit/s a cada 3 s | logo que as classes prioritárias pedem mais | 3 (contrato da C2) a 9,5 Mbit/s |
-| EF (policer + tecto HTB) | o policer descarta VoIP 2 s seguidos (mais chamadas do que o contrato); +0,25 | o uso fica abaixo de metade durante 10 s | 1 a 2 Mbit/s |
-| AF4 (policer + garantia HTB) | mais de 5% do vídeo remarcado AF42 durante 3 s; +0,5 | sem excesso e com pouco uso durante 10 s | 5 a 7 Mbit/s |
+| EF (policer + tecto HTB) | o policer descarta VoIP 2 s seguidos (mais chamadas do que o contrato); +0,25. Tem prioridade sobre o AF4 acima do contrato: se não couber, o AF4 cede o necessário | o uso fica abaixo de metade durante 10 s | 1 a 2 Mbit/s |
+| AF4 (policer + garantia HTB) | o vídeo usa ≥ 90% do contrato e tem mais de 5% remarcado AF42 durante 3 s (remarcação abaixo disso são rajadas); +0,5 | sem excesso e com pouco uso durante 10 s; ou cede ao EF | 5 a 7 Mbit/s |
 | BE (garantia HTB) | volta a 2 quando há espaço | encolhe só para caber o EF/AF4 | ≥ 1 Mbit/s; EF+AF4+BE+LE ≤ 9 |
 
 **Floods**, com dois detetores independentes (cada evento diz qual viu primeiro):

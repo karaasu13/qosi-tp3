@@ -9,7 +9,9 @@ arranca o controlador neste processo, inicia sessão em todos os clientes e veri
   bulk   um cliente bulk sozinho passa dos 3 Mbit/s da C2 (o controlador sobe o
          limite com a ligação livre) e o limite desce logo que entra vídeo, que
          continua a receber o que pede;
-  ef     VoIP acima do contrato (1,6 Mbit/s): o controlador sobe o EF e as perdas caem;
+  ef     VoIP acima do contrato de 1 Mbit/s: o controlador sobe o EF em poucos segundos,
+         mesmo que o AF4 tenha ficado acima do contrato no teste anterior (o AF4 cede-lhe
+         a garantia), e as perdas caem;
   a1     flood externo (hping3 --flood): bloqueado no ovs-sn em poucos segundos,
          VoIP protegido; a regra sai sozinha quando o ataque pára;
   a1lento  origem bloqueada a ~700 pacotes/s (abaixo do limiar do sFlow): apanhada
@@ -115,8 +117,11 @@ class Teste:
         self.ok("o vídeo recebe o que pede com o bulk a correr (>= 3,5 de 4 Mbit/s)", v >= 3.5, f"{v:.2f} Mbit/s")
 
     def ef(self):
-        """irtt a cada 1 ms com 172 B: ~1,6 Mbit/s de EF, acima do contrato de 1 Mbit/s."""
+        """irtt a cada 1 ms com 172 B: acima do contrato de 1 Mbit/s (até ~1,7 Mbit/s com os
+        cabeçalhos; na VM o irtt não chega sempre a 1 pacote por ms, por isso o EF só tem de
+        subir até as perdas pararem, não até um valor fixo)."""
         t0 = time.time()
+        af4_antes = self.ctl.politica.p.af4
         f = TMP / "ef.json"
         self.nos.cmd("cli-voip", f"irtt client -i 1ms -l 172 -d 16s -q -o {f} {IP['srv-voip']}:2112")
         rts = json.loads(f.read_text())["round_trips"]
@@ -126,9 +131,16 @@ class Teste:
             sel = [r for r in rts if a <= r["timestamps"]["client"]["send"]["wall"] / 1e9 - inicio < b]
             return 100 * sum(r["lost"] != "false" for r in sel) / len(sel) if sel else 100
         p_ini, p_fim = perdas(0, 3), perdas(11, 16)
-        subidas = [e for e in self.eventos(t0, "qos") if e.get("parametro") == "ef" and e["depois"] > e["antes"]]
-        self.ok("VoIP acima do contrato: o controlador sobe o EF",
-                subidas and self.ctl.politica.p.ef >= 1.75, f"EF {self.ctl.politica.p.ef:g} Mbit/s")
+        ev = self.eventos(t0, "qos")
+        subidas = [e for e in ev if e.get("parametro") == "ef" and e["depois"] > e["antes"]]
+        cedeu = [e for e in ev if e.get("parametro") == "af4" and "cede ao EF" in e.get("motivo", "")]
+        atraso = subidas[0]["t"] - inicio if subidas else None
+        p = self.ctl.politica.p
+        info = (f"1.ª subida {atraso:.1f} s depois de começar, EF {p.ef:g} Mbit/s; AF4 {af4_antes:g}"
+                + (f" → {cedeu[-1]['depois']:g} (cedeu ao EF)" if cedeu else " (não precisou de ceder)")
+                if subidas else f"não subiu (EF {p.ef:g}, AF4 {p.af4:g})")
+        self.ok("VoIP acima do contrato: o controlador sobe o EF em poucos segundos",
+                subidas and p.ef > 1.0 and atraso < 5, info)
         self.ok("… e as perdas de VoIP caem", p_fim < p_ini / 3 and p_fim < 5,
                 f"perdas nos primeiros 3 s {p_ini:.0f}%, nos últimos 5 s {p_fim:.1f}%")
 

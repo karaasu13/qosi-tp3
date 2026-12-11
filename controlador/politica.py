@@ -15,10 +15,13 @@ contadores do policer e ajusta:
         a ligação, não tirar ao bulk o que ele já tinha.
   EF    débito do policer e tecto do scheduler. Sobe (até 2 Mbit/s) quando o policer
         está a descartar VoIP, ou seja, há mais chamadas do que o contrato prevê;
-        volta ao contrato quando o uso cai para menos de metade.
-  AF4   débito do policer e garantia do scheduler para o vídeo. Sobe quando há vídeo
-        a ser remarcado AF42 (pede mais do que o contrato) e há garantia disponível;
-        desce quando o vídeo deixa de precisar.
+        volta ao contrato quando o uso cai para menos de metade. Tem prioridade sobre
+        o que o AF4 tiver acima do contrato: se a subida não cabe nas garantias, o AF4
+        devolve o que for preciso (nunca abaixo do contrato da C2).
+  AF4   débito do policer e garantia do scheduler para o vídeo. Sobe quando o vídeo
+        pede mais do que o contrato: usa pelo menos 90% dele e há pacotes a ser
+        remarcados AF42 (remarcação com o débito bem abaixo do contrato são rajadas,
+        que um débito maior não resolve). Desce quando o vídeo deixa de precisar.
   BE    a garantia da web encolhe (até 1 Mbit/s) só para caber o que o EF e o AF4
         pediram; a soma das garantias nunca passa de 9 Mbit/s (0,5 abaixo dos 9,5
         do scheduler).
@@ -34,6 +37,7 @@ limiar em N janelas seguidas; esquece-a quando fica abaixo de limiar × fator de
 reposição durante M janelas.
 """
 
+import math
 from collections import deque
 from dataclasses import asdict, dataclass, field
 
@@ -78,7 +82,7 @@ class PoliticaQoS:
                  bulk_max: float = TOTAL, bulk_passo: float = 1.0, bulk_subir_s: int = 3,
                  ef_max: float = 2.0, ef_passo: float = 0.25, ef_subir_s: int = 2, ef_descer_s: int = 10,
                  af4_max: float = 7.0, af4_passo: float = 0.5, af4_subir_s: int = 3,
-                 af4_descer_s: int = 10, af42_limiar: float = 0.05,
+                 af4_descer_s: int = 10, af42_limiar: float = 0.05, af4_uso_min: float = 0.9,
                  be_min: float = 1.0, bulk_ativo_pps: float = 20, bulk_janela_pico: int = 10):
         self.base = base or Parametros()
         self.p = Parametros(**self.base.dict())
@@ -87,6 +91,7 @@ class PoliticaQoS:
         self.ef_max, self.ef_passo, self.ef_subir_s, self.ef_descer_s = ef_max, ef_passo, ef_subir_s, ef_descer_s
         self.af4_max, self.af4_passo = af4_max, af4_passo
         self.af4_subir_s, self.af4_descer_s, self.af42_limiar = af4_subir_s, af4_descer_s, af42_limiar
+        self.af4_uso_min = af4_uso_min
         self.be_min, self.bulk_ativo_pps = be_min, bulk_ativo_pps
         self.media = {}                 # classe -> Mbit/s (média móvel exponencial)
         self.inst = {}                  # classe -> Mbit/s (último intervalo)
@@ -142,7 +147,11 @@ class PoliticaQoS:
         if sobe >= self.ef_subir_s and p.ef < self.ef_max:
             novo = round(min(self.ef_max, p.ef + self.ef_passo), 2)
             be = self._be_para_caber(novo, p.af4)
+            cede = [] if be is not None else self._af4_cede(novo)
+            if cede:
+                be = self._be_para_caber(novo, p.af4)
             if be is not None:
+                res += cede
                 res.append(Alteracao("ef", p.ef, novo, f"o policer descartou VoIP em {sobe} s seguidos "
                                                        f"({m.ef_descartes} pacotes no último)"))
                 p.ef = novo
@@ -157,18 +166,36 @@ class PoliticaQoS:
             self.conta["ef_desce"] = 0
         return res
 
+    def _af4_cede(self, ef: float) -> list:
+        """O EF tem prioridade sobre o que o AF4 tem acima do contrato: baixa o AF4 só o
+        necessário para o EF `ef` caber com a garantia BE mínima (nunca abaixo da base)."""
+        p = self.p
+        if p.af4 <= self.base.af4:
+            return []
+        cabe = SOMA_GARANTIAS - ef - p.le - self.be_min
+        novo = round(max(self.base.af4, math.floor(cabe / self.af4_passo + 1e-9) * self.af4_passo), 2)
+        if novo >= p.af4 or self._be_para_caber(ef, novo) is None:
+            return []
+        a = Alteracao("af4", p.af4, novo, f"cede ao EF ({ef:g} Mbit/s): o VoIP tem prioridade sobre o "
+                                          "vídeo acima do contrato")
+        p.af4 = novo
+        self.conta["af4_sobe"] = 0
+        return [a]
+
     def _af4(self, m: Medida) -> list:
         p, res = self.p, []
         total = m.af41_pacotes
         frac = m.af42_pacotes / total if total else 0.0
-        sobe = self._persiste("af4_sobe", frac > self.af42_limiar)
+        uso = self.media.get("af4", 0)
+        sobe = self._persiste("af4_sobe", frac > self.af42_limiar and uso >= self.af4_uso_min * p.af4)
         desce = self._persiste("af4_desce", frac == 0 and self.media.get("af4", 0) < p.af4 - 2 * self.af4_passo)
         if sobe >= self.af4_subir_s and p.af4 < self.af4_max:
             novo = round(min(self.af4_max, p.af4 + self.af4_passo), 2)
             be = self._be_para_caber(p.ef, novo)
             if be is not None:
-                res.append(Alteracao("af4", p.af4, novo, f"{frac:.0%} do vídeo remarcado AF42 "
-                                                         f"há {sobe} s (pede mais do que o contrato)"))
+                res.append(Alteracao("af4", p.af4, novo, f"vídeo a {uso:.2f} Mbit/s com {frac:.0%} "
+                                                         f"remarcado AF42 há {sobe} s (pede mais do "
+                                                         "que o contrato)"))
                 p.af4 = novo
                 res += self._be(be)
                 self.conta["af4_sobe"] = 0

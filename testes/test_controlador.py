@@ -87,6 +87,30 @@ class EF(unittest.TestCase):
         pol.passo(medida(ef=0.9, ef_desc=3))
         self.assertEqual(pol.p.ef, 1.0)
 
+    def test_prioridade_sobre_o_af4_acima_do_contrato(self):
+        """Com o AF4 no máximo que cabe (vídeo acabado de passar), o VoIP não espera que
+        ele desça sozinho (10 s por cada passo)."""
+        pol = PoliticaQoS()
+        correr(pol, medida(af4=7.0, af41=600, af42=120), 40)
+        self.assertEqual(pol.p.af4, 6.5, "9 - 1 (EF) - 0,5 (LE) - 1 (BE mínimo)")
+        alts = correr(pol, medida(ef=1.0, af4=0.0, ef_desc=40), pol.ef_subir_s)
+        self.assertGreater(pol.p.ef, 1.0, "o EF sobe logo, sem esperar que o AF4 desça sozinho")
+        cedeu = [a for a in alts if a.parametro == "af4" and a.depois < a.antes]
+        self.assertTrue(cedeu and "cede ao EF" in cedeu[0].motivo)
+        correr(pol, medida(ef=1.0, af4=0.0, ef_desc=40), 10)
+        self.assertEqual(pol.p.ef, 2.0)
+        self.assertGreaterEqual(pol.p.af4, 5.0, "o AF4 nunca fica abaixo do contrato")
+        self.assertGreaterEqual(pol.p.be, 1.0)
+        self.assertLessEqual(soma_garantias(pol.p), SOMA_GARANTIAS + 1e-9)
+
+    def test_af4_cede_so_o_necessario(self):
+        pol = PoliticaQoS()
+        correr(pol, medida(af4=7.0, af41=600, af42=120), 40)
+        correr(pol, medida(ef=1.0, af4=7.0, ef_desc=40), pol.ef_subir_s)
+        self.assertEqual(pol.p.ef, 1.25)
+        # 9 - 1,25 (EF) - 0,5 (LE) - 1 (BE mínimo) = 6,25 -> 6 (passos de 0,5)
+        self.assertEqual(pol.p.af4, 6.0)
+
 
 class AF4(unittest.TestCase):
     def test_sobe_com_af42_dentro_das_garantias(self):
@@ -95,6 +119,14 @@ class AF4(unittest.TestCase):
         self.assertGreater(pol.p.af4, 5.0)
         self.assertLessEqual(soma_garantias(pol.p), SOMA_GARANTIAS + 1e-9)
         self.assertGreaterEqual(pol.p.be, 1.0)
+
+    def test_rajadas_abaixo_do_contrato_nao_sobem(self):
+        """Vídeo a 4 Mbit/s (contrato 5) com remarcação AF42 por rajadas: subir o débito não
+        resolve, o AF4 fica no contrato."""
+        pol = PoliticaQoS()
+        alts = correr(pol, medida(af4=4.0, af41=350, af42=80), 30)
+        self.assertEqual([a for a in alts if a.parametro == "af4"], [])
+        self.assertEqual(pol.p.af4, 5.0)
 
     def test_desce_quando_o_video_para(self):
         pol = PoliticaQoS()

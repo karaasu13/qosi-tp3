@@ -15,21 +15,24 @@ Uma sessão acaba por quatro razões:
     gestor dá a sessão por terminada (funciona mesmo com o gestor em baixo);
   - um novo login do mesmo utilizador noutro IP (no máximo MAX_POR_UTILIZADOR sessões).
 
-Proteções: as passwords estão guardadas com PBKDF2-SHA256 e sal
-(acesso/utilizadores.json); depois de TENTATIVAS falhadas num minuto, o IP fica
+Proteções: as passwords estão guardadas com Argon2id (19 MiB de memória, 2
+iterações, paralelismo 1, sal aleatório de 16 bytes por password), o primeiro
+algoritmo e a configuração mínima da OWASP (Password Storage Cheat Sheet), em
+acesso/utilizadores.json; depois de TENTATIVAS falhadas num minuto, o IP fica
 bloqueado durante BLOQUEIO segundos. Se a firewall for reiniciada (conjunto
 vazio), o gestor volta a pôr lá as sessões ativas. As sessões ficam guardadas em
 disco e sobrevivem a um reinício do gestor.
 
     sudo /opt/core/venv/bin/python acesso/sessoes.py servir
-    python3 acesso/sessoes.py utilizador adicionar NOME
-    python3 acesso/sessoes.py utilizador listar
+    sudo /opt/core/venv/bin/python acesso/sessoes.py utilizador adicionar NOME
+    sudo /opt/core/venv/bin/python acesso/sessoes.py utilizador listar
+
+Precisa do argon2-cffi no Python do CORE (o provision.sh instala-o; numa VM antiga,
+qualquer alvo do make que use as sessões instala-o).
 """
 
 import argparse
 import getpass
-import hashlib
-import hmac
 import http.client
 import ipaddress
 import json
@@ -54,11 +57,18 @@ sys.path.insert(0, str(RAIZ / "topologias"))
 
 import eventos  # noqa: E402
 
+try:
+    from argon2 import PasswordHasher
+    from argon2.exceptions import InvalidHashError, VerificationError
+except ImportError:  # pragma: no cover
+    raise SystemExit("falta o argon2-cffi: sudo /opt/core/venv/bin/pip install argon2-cffi")
+
 SOCKET = eventos.DIR_RUN / "sessoes.sock"
 ESTADO = eventos.DIR_RUN / "sessoes.json"
 UTILIZADORES = Path(__file__).resolve().parent / "utilizadores.json"
 REDE_CLIENTES = ipaddress.ip_network("10.0.0.0/24")
-PBKDF2_ITERACOES = 200_000
+# OWASP Password Storage Cheat Sheet: Argon2id, mínimo m = 19 MiB, t = 2, p = 1
+ARGON2 = PasswordHasher(time_cost=2, memory_cost=19 * 1024, parallelism=1, hash_len=32, salt_len=16)
 RE_NOME = re.compile(r"^[a-z0-9_.-]{1,32}$")
 RE_MAC = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 
@@ -71,34 +81,37 @@ class ErroAcesso(Exception):
 
 # ------------------------------------------------------------------ utilizadores
 class Utilizadores:
-    """Credenciais em JSON: {"nome": {"sal": hex, "iteracoes": n, "hash": hex}}."""
+    """Credenciais em JSON: {"nome": {"hash": "$argon2id$v=19$m=19456,t=2,p=1$<sal>$<hash>"}}.
+
+    A cadeia do Argon2 (formato PHC) leva o algoritmo, os parâmetros e o sal, por
+    isso uma password guardada com parâmetros antigos continua a ser verificada e é
+    refeita com os atuais no login seguinte (o que a OWASP chama "upgrading")."""
 
     def __init__(self, ficheiro: Path = UTILIZADORES):
         self.ficheiro = ficheiro
         self.dados = json.loads(ficheiro.read_text()) if ficheiro.exists() else {}
         # para não revelar se um nome existe: um nome desconhecido custa o mesmo tempo
-        self._falso = self._derivar("x", os.urandom(16), PBKDF2_ITERACOES)
-
-    @staticmethod
-    def _derivar(password: str, sal: bytes, iteracoes: int) -> bytes:
-        return hashlib.pbkdf2_hmac("sha256", password.encode(), sal, iteracoes)
+        self._falso = ARGON2.hash(secrets.token_hex(16))
 
     def verificar(self, nome: str, password: str) -> bool:
         u = self.dados.get(nome)
-        if not u:
-            hmac.compare_digest(self._falso, self._derivar(password, b"\0" * 16, PBKDF2_ITERACOES))
+        try:
+            ARGON2.verify(u["hash"] if u else self._falso, password)
+        except (VerificationError, InvalidHashError):
             return False
-        h = self._derivar(password, bytes.fromhex(u["sal"]), u["iteracoes"])
-        return hmac.compare_digest(h, bytes.fromhex(u["hash"]))
+        if not u:
+            return False
+        if ARGON2.check_needs_rehash(u["hash"]):
+            u["hash"] = ARGON2.hash(password)
+            self.guardar()
+        return True
 
     def adicionar(self, nome: str, password: str) -> None:
         if not RE_NOME.match(nome):
             raise ValueError("nome inválido (minúsculas, algarismos, '.', '_' ou '-', até 32)")
         if len(password) < 8:
             raise ValueError("a password tem de ter pelo menos 8 caracteres")
-        sal = os.urandom(16)
-        self.dados[nome] = {"sal": sal.hex(), "iteracoes": PBKDF2_ITERACOES,
-                            "hash": self._derivar(password, sal, PBKDF2_ITERACOES).hex()}
+        self.dados[nome] = {"hash": ARGON2.hash(password)}
         self.guardar()
 
     def remover(self, nome: str) -> bool:

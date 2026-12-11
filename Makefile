@@ -70,7 +70,12 @@ gui:
 # a sessão existe e está completa (uma sessão que falhou a arrancar fica sem interfaces)
 TOPOLOGIA_LIGADA = sudo /opt/core/venv/bin/python -c "import sys; sys.path.insert(0, 'topologias'); import topologia as t; from core.api.grpc import client; c=client.CoreGrpcClient(); c.connect(); exit(0 if t.sessao_completa(c) else 1)"
 
-cenario:
+# argon2-cffi (hash das passwords) no Python do CORE: o provision.sh já o instala,
+# isto cobre as VMs criadas antes
+dependencias:
+	@$(PY) -c 'import argon2' 2>/dev/null || sudo /opt/core/venv/bin/pip install -q argon2-cffi
+
+cenario: dependencias
 	@$(TOPOLOGIA_LIGADA) || $(MAKE) --no-print-directory topologia
 	$(PY) testes/trafego.py --config $(CONFIG) --duracao $(DURACAO) --repeticoes $(REP)
 
@@ -91,12 +96,12 @@ e1: imagem
 	@$(TOPOLOGIA_LIGADA) || $(MAKE) --no-print-directory topologia
 	$(PY) testes/e1.py --vnf $(VNF)
 
-sessoes:
+sessoes: dependencias
 	@$(TOPOLOGIA_LIGADA) || $(MAKE) --no-print-directory topologia
 	$(PY) topologias/topologia.py --modo cadeia --autenticacao
 	$(PY) acesso/sessoes.py servir
 
-acesso: imagem
+acesso: imagem dependencias
 	@$(TOPOLOGIA_LIGADA) || $(MAKE) --no-print-directory topologia
 	$(PY) testes/acesso.py
 

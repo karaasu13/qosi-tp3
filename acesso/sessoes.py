@@ -57,18 +57,26 @@ sys.path.insert(0, str(RAIZ / "topologias"))
 
 import eventos  # noqa: E402
 
-try:
-    from argon2 import PasswordHasher
-    from argon2.exceptions import InvalidHashError, VerificationError
-except ImportError:  # pragma: no cover
-    raise SystemExit("falta o argon2-cffi: sudo /opt/core/venv/bin/pip install argon2-cffi")
-
 SOCKET = eventos.DIR_RUN / "sessoes.sock"
 ESTADO = eventos.DIR_RUN / "sessoes.json"
 UTILIZADORES = Path(__file__).resolve().parent / "utilizadores.json"
 REDE_CLIENTES = ipaddress.ip_network("10.0.0.0/24")
-# OWASP Password Storage Cheat Sheet: Argon2id, mínimo m = 19 MiB, t = 2, p = 1
-ARGON2 = PasswordHasher(time_cost=2, memory_cost=19 * 1024, parallelism=1, hash_len=32, salt_len=16)
+_ARGON2 = None
+
+
+def argon2():
+    """OWASP Password Storage Cheat Sheet: Argon2id, mínimo m = 19 MiB, t = 2, p = 1.
+
+    Importado só aqui: o portal (no r2, com o Python do sistema) importa este módulo
+    para falar com o gestor mas nunca vê passwords guardadas, por isso não precisa dele."""
+    global _ARGON2
+    if _ARGON2 is None:
+        try:
+            from argon2 import PasswordHasher
+        except ImportError:
+            raise SystemExit("falta o argon2-cffi: sudo /opt/core/venv/bin/pip install argon2-cffi")
+        _ARGON2 = PasswordHasher(time_cost=2, memory_cost=19 * 1024, parallelism=1, hash_len=32, salt_len=16)
+    return _ARGON2
 RE_NOME = re.compile(r"^[a-z0-9_.-]{1,32}$")
 RE_MAC = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 
@@ -91,18 +99,19 @@ class Utilizadores:
         self.ficheiro = ficheiro
         self.dados = json.loads(ficheiro.read_text()) if ficheiro.exists() else {}
         # para não revelar se um nome existe: um nome desconhecido custa o mesmo tempo
-        self._falso = ARGON2.hash(secrets.token_hex(16))
+        self._falso = argon2().hash(secrets.token_hex(16))
 
     def verificar(self, nome: str, password: str) -> bool:
-        u = self.dados.get(nome)
+        from argon2.exceptions import InvalidHashError, VerificationError
+        u, a2 = self.dados.get(nome), argon2()
         try:
-            ARGON2.verify(u["hash"] if u else self._falso, password)
+            a2.verify(u["hash"] if u else self._falso, password)
         except (VerificationError, InvalidHashError):
             return False
         if not u:
             return False
-        if ARGON2.check_needs_rehash(u["hash"]):
-            u["hash"] = ARGON2.hash(password)
+        if a2.check_needs_rehash(u["hash"]):
+            u["hash"] = a2.hash(password)
             self.guardar()
         return True
 
@@ -111,7 +120,7 @@ class Utilizadores:
             raise ValueError("nome inválido (minúsculas, algarismos, '.', '_' ou '-', até 32)")
         if len(password) < 8:
             raise ValueError("a password tem de ter pelo menos 8 caracteres")
-        self.dados[nome] = {"hash": ARGON2.hash(password)}
+        self.dados[nome] = {"hash": argon2().hash(password)}
         self.guardar()
 
     def remover(self, nome: str) -> bool:

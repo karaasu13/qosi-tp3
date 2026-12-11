@@ -127,7 +127,9 @@ def main() -> int:
     except (OSError, ssl.SSLError) as e:
         print(f"sem ligação ao portal: {e}", file=sys.stderr)
         return 2
-    print(json.dumps({k: v for k, v in r.items() if k != "token"}, ensure_ascii=False))
+    # resposta no stdout se correu bem, no stderr se o portal recusou
+    print(json.dumps({k: v for k, v in r.items() if k != "token"}, ensure_ascii=False),
+          file=sys.stdout if cod == 200 else sys.stderr)
     if cod != 200:
         return 1
     if a.acao == "login" and a.manter:

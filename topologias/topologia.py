@@ -284,9 +284,16 @@ def iniciar_portal(core, limite: float = 10) -> None:
     raise RuntimeError("o portal não arrancou no r2:\n" + Path("/tmp/qosi/portal.log").read_text()[-500:])
 
 
+def matar(core, no: str, padrao: str) -> None:
+    """pkill -f num comando sozinho. Escreve-se o padrão como "[a]cesso/..." para não
+    apanhar a linha de comando do próprio pkill; e não pode ir na mesma linha que outro
+    comando com o mesmo texto (p. ex. "pkill ...; nohup .../acesso/cliente.py"), senão
+    o pkill mata a shell que o está a correr antes de ela chegar ao resto."""
+    core.node_command(SESSAO, N[no], f"pkill -f '{padrao}'", wait=True, shell=True)
+
+
 def parar_portal(core) -> None:
-    # "[a]cesso": o padrão não apanha a própria linha de comando que corre o pkill
-    core.node_command(SESSAO, N["r2"], "pkill -f '[a]cesso/portal.py'", wait=True, shell=True)
+    matar(core, "r2", "[a]cesso/portal.py")
 
 
 def login_cliente(core, cli: str, manter: bool = True, intervalo: int = 60) -> None:
@@ -294,8 +301,8 @@ def login_cliente(core, cli: str, manter: bool = True, intervalo: int = 60) -> N
     u, pw = CREDENCIAIS[cli]
     base = f"python3 {RAIZ}/acesso/cliente.py login -u {u} -p {shlex.quote(pw)}"
     if manter:
-        cmd(core, cli, f"pkill -f '[a]cesso/cliente.py login -u {u} ' ; "
-                       f"nohup {base} --manter --intervalo {intervalo} > /tmp/qosi/cliente-{cli}.log 2>&1 &")
+        matar(core, cli, f"[a]cesso/cliente.py login -u {u} ")
+        cmd(core, cli, f"nohup {base} --manter --intervalo {intervalo} > /tmp/qosi/cliente-{cli}.log 2>&1 &")
         time.sleep(0.5)
         fim = time.time() + 10
         while time.time() < fim:  # o 1.º login acontece antes de o processo ficar a renovar
@@ -310,9 +317,8 @@ def login_cliente(core, cli: str, manter: bool = True, intervalo: int = 60) -> N
 
 def logout_clientes(core) -> None:
     for cli in CLIENTES:
-        core.node_command(SESSAO, N[cli], "pkill -f '[a]cesso/cliente.py'; "
-                                          f"python3 {RAIZ}/acesso/cliente.py logout", wait=True,
-                          shell=True)
+        matar(core, cli, "[a]cesso/cliente.py")   # o processo que renova a sessão
+        core.node_command(SESSAO, N[cli], f"python3 {RAIZ}/acesso/cliente.py logout", wait=True)
 
 
 def pacotes(core, vnf: str, dev: str) -> int:

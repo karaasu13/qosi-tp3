@@ -16,6 +16,9 @@ import csv
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from experiencias import NUMERO  # noqa: E402
+
 try:
     import matplotlib
     matplotlib.use("Agg")
@@ -77,7 +80,7 @@ def grafico_carga(d: Path, linhas: list) -> None:
         ax.axis("off")
     h, lab = axs.flat[0].get_legend_handles_labels()
     fig.legend(h, lab, loc="upper right", ncol=4, frameon=False, fontsize=9)
-    fig.suptitle("Carga: média de cada configuração com IC 95 %", fontsize=11, color=TEXTO, x=0.01, ha="left")
+    fig.suptitle(f"{NUMERO.get('carga', '')} Carga: média de cada configuração com IC 95 %", fontsize=11, color=TEXTO, x=0.01, ha="left")
     fig.tight_layout(rect=(0, 0, 1, 0.94))
     fig.savefig(d / "carga.png", dpi=150)
     plt.close(fig)
@@ -104,7 +107,7 @@ def grafico_barras(d: Path, linhas: list) -> None:
         estilo(ax, TITULOS.get(m, m))
     for ax in list(axs.flat)[len(metricas):]:
         ax.axis("off")
-    fig.suptitle(f"{d.name}: média com IC 95 %", fontsize=11, color=TEXTO, x=0.01, ha="left")
+    fig.suptitle(f"{NUMERO.get(d.name, '')} {d.name}: média com IC 95 %", fontsize=11, color=TEXTO, x=0.01, ha="left")
     fig.tight_layout(rect=(0, 0, 1, 0.96))
     fig.savefig(d / f"{d.name}.png", dpi=150)
     plt.close(fig)

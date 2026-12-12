@@ -255,7 +255,7 @@ make calibracao SO=normal,a1     # só algumas
 
 ## Experiências finais
 
-`make experiencias` corre as experiências do plano do relatório de progresso, cada uma com 5 execuções de 60 s por configuração; o resumo dá a média e o intervalo de confiança a 95 % (t de Student) de cada métrica, e os gráficos vêm no fim.
+A numeração E2–E7 do relatório está num só sítio (`NUMERO` em `testes/experiencias.py`). `make experiencias` corre as experiências do plano do relatório de progresso, cada uma com 5 execuções de 60 s por configuração; o resumo dá a média e o intervalo de confiança a 95 % (t de Student) de cada métrica, e os gráficos vêm no fim.
 
 | Nome | O que mede | Configurações |
 |---|---|---|

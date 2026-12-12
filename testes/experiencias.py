@@ -50,6 +50,9 @@ RAIZ = Path(__file__).resolve().parent.parent
 for _d in ("topologias", "testes", "acesso", "controlador"):
     sys.path.insert(0, str(RAIZ / _d))
 
+# Numeração das experiências no relatório: muda só aqui (aparece nos resumos e gráficos)
+NUMERO = {"carga": "E2", "overhead": "E3", "acesso": "E4", "dinamico": "E5", "a1": "E6", "a2": "E7"}
+
 GARGALO_MBPS = 10.0
 VOIP_MBPS = 0.08          # irtt a 20 ms com 172 B
 VIDEO_MBPS = 4.0
@@ -511,7 +514,7 @@ def _texto_carga(nome: str, linhas: list, chaves: list) -> list:
     cargas = sorted({_ordem(x["variante"])[1] for x in linhas})
     configs = sorted({x["config"] for x in linhas})
     idx = {(x["config"], _ordem(x["variante"])[1], x["metrica"]): x for x in linhas}
-    txt = [f"{nome}: média ± IC 95 % por carga oferecida (% do gargalo)", ""]
+    txt = [f"{NUMERO.get(nome, '')} {nome}: média ± IC 95 % por carga oferecida (% do gargalo)", ""]
     for k in chaves:
         if k in ("carga_pct", "bulk_oferecido_mbps"):
             continue
@@ -559,7 +562,7 @@ def resumo(base: Path) -> None:
         variantes = list(runs)
         larg = max(len(k) for k in chaves) + 2
         col = max(16, max(len(v) for v in variantes) + 2)
-        txt = [f"{d.name}: média ± IC 95 % ({len(next(iter(runs.values())))} execuções por variante)", "",
+        txt = [f"{NUMERO.get(d.name, '')} {d.name}: média ± IC 95 % ({len(next(iter(runs.values())))} execuções por variante)", "",
                " " * larg + "".join(f"{v:>{col}}" for v in variantes)]
         idx = {(x["variante"], x["metrica"]): x for x in linhas}
         for k in chaves:

@@ -51,7 +51,9 @@ for _d in ("topologias", "testes", "acesso", "controlador"):
     sys.path.insert(0, str(RAIZ / _d))
 
 # Numeração das experiências no relatório: muda só aqui (aparece nos resumos e gráficos)
-NUMERO = {"carga": "E2", "overhead": "E3", "acesso": "E4", "dinamico": "E5", "a1": "E6", "a2": "E7"}
+NUMERO = {"carga": "E2", "dinamico": "E3", "a1": "E4", "acesso": "E4b", "a2": "E5", "overhead": "E6"}
+# segue a proposta: E4/E5 são os ataques A1/A2 (o E4b é o acesso por sessões, extra ao A1);
+# a fronteira de confiança está no E1; o E7 (equidade × débito do policer) ainda não existe
 
 GARGALO_MBPS = 10.0
 SC_BPS = 9.5e6            # débito do HTB do scheduler (vnf-scheduler, TOTAL)

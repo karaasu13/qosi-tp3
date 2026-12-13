@@ -117,10 +117,29 @@ class TestEventosResultados(unittest.TestCase):
             (Path(d) / "x").mkdir()
             (Path(d) / "x" / "resumo.csv").write_text(
                 "config,repeticao,voip_atraso_p50_ms,video_mbps\nC0,1,100,3\nC0,2,120,nan\nC2,1,2,4\n")
-            self.assertEqual([p.name for p in f.resultados(d)], ["x"])
+            self.assertEqual([(p.name, t) for p, t in f.resultados(d)], [("x", "cenario")])
             r = f.resumo(Path(d) / "x")
         self.assertEqual(r["C0"], {"voip_atraso_p50_ms": 110, "video_mbps": 3})
         self.assertEqual(r["C2"]["video_mbps"], 4)
+
+    def test_experiencias_media_ic(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = Path(d) / "exp-1" / "carga"
+            e.mkdir(parents=True)
+            (e / "resumo.csv").write_text(
+                "variante,config,metrica,media,ic95,n,valores\n"
+                "C0@90%,C0,voip_p95_ms,120,8,5,1;2\nC0@50%,C0,voip_p95_ms,3,nan,1,3\n"
+                "C3@50%,C3,voip_p95_ms,2,0.5,5,2\n")
+            (e / "resumo.txt").write_text("E2 carga: média ± IC 95 %\n")
+            (Path(d) / "exp-1" / "a1").mkdir()
+            self.assertEqual([(p.name, t) for p, t in f.resultados(d)], [("exp-1", "experiencias")])
+            self.assertEqual([r for r, _ in f.experiencias(Path(d) / "exp-1")], ["E2 carga"])
+            linhas = f.resumo_exp(e)
+        self.assertEqual([x["variante"] for x in linhas], ["C0@50%", "C0@90%", "C3@50%"])
+        self.assertIsNone(linhas[0]["ic95"])
+        self.assertEqual((linhas[1]["media"], linhas[1]["ic95"], linhas[1]["n"]), (120, 8, 5))
+        self.assertEqual(f.carga("C0@110%"), 110)
+        self.assertIsNone(f.carga("C3"))
 
 
 if __name__ == "__main__":

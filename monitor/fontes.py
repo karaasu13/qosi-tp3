@@ -5,7 +5,7 @@ poder testar sem o Streamlit (testes/test_painel.py).
   exportador   http://<vm>:9101/metrics   contadores das VNFs, do gargalo e do OVS (Prometheus)
   controlador  http://<vm>:9102/estado    parâmetros de QoS, bloqueios A1, limites A2, sessões (JSON)
   eventos      /tmp/qosi/eventos.jsonl    eventos do controlador e do gestor de sessões
-  resultados   resultados/*/resumo.csv    medições das experiências (make cenario)
+  resultados   resultados/*/resumo.csv    medições do make cenario e do make experiencias
 
 Nada aqui é estimado: as taxas são diferenças entre duas leituras dos mesmos
 contadores a dividir pelo tempo entre elas.
@@ -249,11 +249,67 @@ def eventos(ficheiro: Path = None, ultimos: int = 500) -> list:
 
 # ================================================================ resultados
 def resultados(pasta: Path = None) -> list:
-    """Pastas de resultados com resumo.csv, da mais recente para a mais antiga."""
+    """Pastas de resultados, da mais recente para a mais antiga: [(pasta, tipo)].
+
+    tipo "cenario"      resumo.csv do make cenario (uma linha por execução)
+    tipo "experiencias" exp-<data>/<experiência>/resumo.csv do make experiencias (média, IC 95 %, n)"""
     p = Path(pasta or RESULTADOS)
     if not p.exists():
         return []
-    return sorted((d for d in p.iterdir() if (d / "resumo.csv").exists()), reverse=True)
+    res = []
+    for d in sorted((d for d in p.iterdir() if d.is_dir()), reverse=True):
+        if (d / "resumo.csv").exists():
+            res.append((d, "cenario"))
+        elif any((x / "resumo.csv").exists() for x in d.iterdir() if x.is_dir()):
+            res.append((d, "experiencias"))
+    return res
+
+
+def experiencias(pasta: Path) -> list:
+    """[(rótulo, pasta)] das experiências de um make experiencias; o rótulo vem da 1.ª linha
+    do resumo.txt ("E2 carga: ..."), para usar a mesma numeração do relatório."""
+    res = []
+    for d in sorted(x for x in Path(pasta).iterdir() if (x / "resumo.csv").exists()):
+        rotulo = d.name
+        try:
+            rotulo = (d / "resumo.txt").read_text().split(":", 1)[0].strip() or d.name
+        except OSError:
+            pass
+        res.append((rotulo, d))
+    return sorted(res, key=lambda x: (not x[0].startswith("E"), x[0]))
+
+
+def carga(variante: str):
+    """"C0@90%" -> 90 (variantes da experiência de carga); None nas outras."""
+    _, sep, c = variante.partition("@")
+    try:
+        return int(c.rstrip("%")) if sep else None
+    except ValueError:
+        return None
+
+
+def resumo_exp(pasta: Path) -> list:
+    """resumo.csv de uma experiência -> [{"variante", "config", "metrica", "media", "ic95", "n"}],
+    pela ordem das variantes no ficheiro (na carga, por % crescente)."""
+    linhas = []
+    with open(Path(pasta) / "resumo.csv", newline="") as f:
+        for ln in csv.DictReader(f):
+            try:
+                media = float(ln["media"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            try:
+                ic = float(ln.get("ic95") or "nan")
+            except ValueError:
+                ic = float("nan")
+            linhas.append({"variante": ln["variante"], "config": ln.get("config", ""),
+                           "metrica": ln["metrica"], "media": media,
+                           "ic95": ic if ic == ic else None, "n": int(float(ln.get("n") or 0))})
+    ordem = {}
+    for ln in linhas:
+        ordem.setdefault(ln["variante"], len(ordem))
+    return sorted(linhas, key=lambda x: (x["config"], carga(x["variante"]) or 0, ordem[x["variante"]])
+                  if carga(x["variante"]) is not None else (ordem[x["variante"]],))
 
 
 def resumo(pasta: Path) -> dict:

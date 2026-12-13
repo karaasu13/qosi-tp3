@@ -6,7 +6,7 @@ Só lê o que já existe (ver monitor/fontes.py):
   exportador   :9101/metrics   (make monitor; o make painel arranca-o se não estiver a correr)
   controlador  :9102/estado    (make controlador)
   eventos      /tmp/qosi/eventos.jsonl
-  resultados   resultados/*/resumo.csv (make cenario)
+  resultados   resultados/*/resumo.csv (make cenario e make experiencias)
 
     make painel            # na VM ou no host; abre em http://localhost:8501
     make painel-sim        # com dados simulados (monitor/simulador.py), sem a VM
@@ -288,15 +288,23 @@ RESULTADOS = [  # (título, unidade, [(coluna do resumo.csv, legenda)]); uma uni
 
 
 def pagina_resultados() -> None:
-    st.subheader("Resultados das experiências (make cenario)")
+    st.subheader("Resultados das experiências")
     pastas = f.resultados()
     if not pastas:
-        st.info(f"Sem resultados em {f.RESULTADOS} (cada make cenario cria uma pasta com resumo.csv).")
+        st.info(f"Sem resultados em {f.RESULTADOS} (o make cenario e o make experiencias criam lá uma pasta "
+                "com resumo.csv).")
         return
-    pasta = st.selectbox("Execução", pastas, format_func=lambda p: p.name)
+    pasta, tipo = st.selectbox("Execução", pastas, format_func=lambda x: f"{x[0].name} ({x[1]})")
+    if tipo == "experiencias":
+        resultados_experiencias(pasta)
+    else:
+        resultados_cenario(pasta)
+
+
+def resultados_cenario(pasta) -> None:
     r = f.resumo(pasta)
     configs = sorted(r)
-    st.caption(f"Média das repetições de cada configuração em {pasta.name}/resumo.csv: "
+    st.caption(f"make cenario: média das repetições de cada configuração em {pasta.name}/resumo.csv: "
                + ", ".join(configs))
     cols = st.columns(2)
     for i, (titulo, unidade, metricas) in enumerate(RESULTADOS):
@@ -314,6 +322,49 @@ def pagina_resultados() -> None:
             st.altair_chart(ch.properties(height=240), width="stretch")
     with st.expander("Tabela completa"):
         st.dataframe(pd.DataFrame(r).round(3), width="stretch")
+
+
+def resultados_experiencias(pasta) -> None:
+    exps = f.experiencias(pasta)
+    rotulo, d = st.selectbox("Experiência", exps, format_func=lambda x: x[0])
+    linhas = f.resumo_exp(d)
+    if not linhas:
+        st.info(f"{d.name}/resumo.csv está vazio.")
+        return
+    df = pd.DataFrame(linhas)
+    df["carga"] = df["variante"].map(f.carga)
+    df["ic_baixo"] = df["media"] - df["ic95"].fillna(0)
+    df["ic_alto"] = df["media"] + df["ic95"].fillna(0)
+    metricas = list(dict.fromkeys(df["metrica"]))
+    n = sorted(set(df["n"]))
+    st.caption(f"make experiencias: média e intervalo de confiança a 95 % (t de Student) de "
+               f"{'/'.join(map(str, n))} execuções por variante, em {pasta.name}/{d.name}/resumo.csv.")
+    escolha = st.multiselect("Métricas", metricas, default=metricas[:4], key=f"met-{d}")
+    por_carga = df["carga"].notna().all()
+    ordem = list(dict.fromkeys(df["variante"]))
+    cols = st.columns(2)
+    for i, m in enumerate(escolha):
+        dm = df[df["metrica"] == m]
+        if por_carga:
+            base = alt.Chart(dm, title=m)
+            x = alt.X("carga:Q", title="carga oferecida (% do gargalo)")
+            cor = alt.Color("config:N", title=None, legend=alt.Legend(orient="top"))
+            ch = (base.mark_line(point=True).encode(x=x, y=alt.Y("media:Q", title=None), color=cor,
+                                                    tooltip=["variante", alt.Tooltip("media:Q", format=",.3g"),
+                                                             alt.Tooltip("ic95:Q", format=",.2g"), "n"])
+                  + base.mark_errorbar().encode(x=x, y="ic_baixo:Q", y2="ic_alto:Q", color=cor))
+        else:
+            base = alt.Chart(dm, title=m)
+            x = alt.X("variante:N", title=None, sort=ordem, axis=alt.Axis(labelAngle=0))
+            ch = (base.mark_bar().encode(x=x, y=alt.Y("media:Q", title=None),
+                                         tooltip=["variante", alt.Tooltip("media:Q", format=",.3g"),
+                                                  alt.Tooltip("ic95:Q", format=",.2g"), "n"])
+                  + base.mark_errorbar(color="black").encode(x=x, y="ic_baixo:Q", y2="ic_alto:Q"))
+        with cols[i % 2]:
+            st.altair_chart(ch.properties(height=240), width="stretch")
+    with st.expander("Tabela completa"):
+        st.dataframe(df[["variante", "config", "metrica", "media", "ic95", "n"]], hide_index=True,
+                     width="stretch")
 
 
 # ------------------------------------------------------------------ página

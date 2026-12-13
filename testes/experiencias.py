@@ -54,9 +54,12 @@ for _d in ("topologias", "testes", "acesso", "controlador"):
 NUMERO = {"carga": "E2", "overhead": "E3", "acesso": "E4", "dinamico": "E5", "a1": "E6", "a2": "E7"}
 
 GARGALO_MBPS = 10.0
-SC_BPS = 9.5e6  # débito do HTB do scheduler (vnf-scheduler, TOTAL)
+SC_BPS = 9.5e6            # débito do HTB do scheduler (vnf-scheduler, TOTAL)
 VOIP_MBPS = 0.08          # irtt a 20 ms com 172 B
 VIDEO_MBPS = 4.0
+# vídeo a débito constante: o -b do iperf3 em TCP manda cada fatia de uma vez (rajadas de
+# ~100 KB por segundo que enchem o bfifo); o --fq-rate faz o kernel espaçar os pacotes
+VIDEO_IPERF = f"-b {VIDEO_MBPS:g}M --fq-rate {VIDEO_MBPS:g}M"
 T_ATAQUE = (20, 45)       # janela dos ataques A1/A2 (s desde o início)
 # t de Student a 95 % (bilateral) por graus de liberdade
 T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262,
@@ -208,7 +211,8 @@ class Ambiente:
         self.nos.fundo(no, c)
 
     def ciclo_http(self, no: str, url: str, saida: Path, intervalo=0.5, tempo=2) -> None:
-        s = saida.with_suffix(".sh")
+        # o nome tem de conter "ciclo_http": é por ele que limpar_clientes os mata
+        s = saida.with_name(f"ciclo_http-{saida.stem}.sh")
         s.write_text(CICLO_HTTP.format(url=url, intervalo=intervalo, tempo=tempo))
         self.fundo(no, f"bash {s} > {saida}")
 
@@ -333,7 +337,7 @@ class Carga(Experiencia):
             for k, cli in enumerate(("cli-bulk1", "cli-bulk2", "cli-bulk3")):
                 a.fundo(cli, f"iperf3 -c {ip['srv-web']} -p {5202 + k} -u -R -b {bulk / 3:.3f}M -l 1400 "
                              f"-t {dur + 4} -J > {d}/bulk{k + 1}.json")
-        a.fundo("cli-video", f"iperf3 -c {ip['srv-video']} -p 5201 -R -b {VIDEO_MBPS:g}M -t {dur + 2} "
+        a.fundo("cli-video", f"iperf3 -c {ip['srv-video']} -p 5201 -R {VIDEO_IPERF} -t {dur + 2} "
                              f"-J > {d}/video.json")
         time.sleep(2)
         a.nos.cmd("cli-voip", f"irtt client -i 20ms -l 172 -d {dur}s -q -o {d}/voip.json {ip['srv-voip']}:2112")
@@ -425,7 +429,7 @@ class Dinamico(Experiencia):
         a.fundo("cli-bulk1", f"iperf3 -c {ip['srv-web']} -p 5202 -R -P 2 -t {dur} -J > {d}/bulk.json")
         a.fundo("cli-voip", f"irtt client -i 20ms -l 172 -d {dur}s -q -o {d}/voip.json {ip['srv-voip']}:2112")
         time.sleep(20)
-        a.fundo("cli-video", f"iperf3 -c {ip['srv-video']} -p 5201 -R -b {VIDEO_MBPS:g}M -t 30 -J > {d}/video.json")
+        a.fundo("cli-video", f"iperf3 -c {ip['srv-video']} -p 5201 -R {VIDEO_IPERF} -t 30 -J > {d}/video.json")
         time.sleep(15)
         a.fundo("cli-voip", f"irtt client -i 1ms -l 172 -d 15s -q -o {d}/ef.json {ip['srv-voip']}:2112")
         time.sleep(dur - 35 + 4)
@@ -460,7 +464,7 @@ class Acesso(Experiencia):
             a.nos.cmd("cli-bulk2", f"python3 {RAIZ}/acesso/cliente.py logout")
         a.fundo("cli-web", f"python3 -m http.server 8080 --bind {ip['cli-web']}")
         a.fundo("cli-voip", f"irtt client -i 20ms -l 172 -d {dur}s -q -o {d}/voip.json {ip['srv-voip']}:2112")
-        a.fundo("cli-video", f"iperf3 -c {ip['srv-video']} -p 5201 -R -b {VIDEO_MBPS:g}M -t {dur} -J > {d}/video.json")
+        a.fundo("cli-video", f"iperf3 -c {ip['srv-video']} -p 5201 -R {VIDEO_IPERF} -t {dur} -J > {d}/video.json")
         time.sleep(1)
         a.ciclo_http("atacante", f"http://{ip['cli-web']}:8080/", d / "atacante.txt", 0.5, 1)
         a.fundo("atacante", f"timeout {dur} ping -i 0.2 {ip['cli-web']} > {d}/atacante_ping.txt")
@@ -514,7 +518,7 @@ class A1(Experiencia):
         a, ip, dur = self.amb, self.amb.ip, self.dur
         t0 = time.time()
         a.fundo("cli-bulk1", f"iperf3 -c {ip['srv-web']} -p 5202 -R -P 2 -t {dur} -J > {d}/bulk.json")
-        a.fundo("cli-video", f"iperf3 -c {ip['srv-video']} -p 5201 -R -b {VIDEO_MBPS:g}M -t {dur} -J > {d}/video.json")
+        a.fundo("cli-video", f"iperf3 -c {ip['srv-video']} -p 5201 -R {VIDEO_IPERF} -t {dur} -J > {d}/video.json")
         a.fundo("cli-voip", f"irtt client -i 20ms -l 172 -d {dur}s -q -o {d}/voip.json {ip['srv-voip']}:2112")
         cpu = CPU(("fw",))
         time.sleep(T_ATAQUE[0])

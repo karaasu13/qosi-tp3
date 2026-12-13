@@ -275,9 +275,39 @@ make experiencias EXP=carga CARGAS=50,100,120 CONFIG_EXP=C0,C3
 
 Resultados em `resultados/exp-<data>/<experiência>/` (`resumo.txt`, `resumo.csv`, `<experiência>.png` e os ficheiros de cada execução).
 
-## Monitorização
+## Monitorização (painel Streamlit)
 
-`make monitor` arranca o exportador (`monitor/exportador.py`) em `http://<vm>:9101/metrics`, no formato do Prometheus: contadores da firewall, de cada regra do classifier e do policer, das classes do scheduler, da fila do gargalo e das regras OpenFlow do ovs-sn. O painel Streamlit (a seguir) pode ler daqui.
+```bash
+make painel        # no host ou na VM; abre em http://localhost:8501 (Ctrl+C desliga)
+make painel-sim    # o mesmo painel com dados simulados, sem topologia
+```
+
+No host, o `make painel` entra na VM com um túnel SSH (`-L 8501:localhost:8501`), por isso basta abrir `http://localhost:8501` no browser. Na primeira vez cria um venv em `/opt/qosi-painel` com o Streamlit (`monitor/requisitos.txt`). Se o exportador ainda não estiver a correr, arranca-o em segundo plano (fica a correr; o `make limpar` pára-o).
+
+O painel não calcula nada à parte: só lê o que já existe e faz diferenças entre duas leituras dos mesmos contadores (a cada 2 s, por omissão).
+
+| Fonte | O que dá ao painel |
+|---|---|
+| exportador `:9101/metrics` (`monitor/exportador.py`, formato Prometheus) | contadores da firewall, das regras do classifier e do policer, das classes do scheduler, do gargalo, das regras do ovs-sn (incluindo o drop do A1), dos meters do A2 e dos pacotes que entram e saem de cada VNF |
+| controlador `:9102/estado` (`make controlador`) | parâmetros de QoS atuais e da C2, bloqueios A1, clientes limitados (A2), sessões |
+| `/tmp/qosi/eventos.jsonl` | eventos do controlador (A1, A2, ajustes de QoS) e do gestor de sessões (logins, fins de sessão, logins falhados) |
+| `resultados/*/resumo.csv` (`make cenario`) | medições das experiências: atraso, jitter e perdas do VoIP (irtt), tempo de resposta da web (curl), débitos, fila do gargalo |
+
+Páginas:
+
+- **Cadeia ao vivo**: ovs-sn → fw → cl → po → sc → gargalo → sw-acesso, com os pacotes/s encaminhados e descartados em cada nó e o motivo dos descartes (sem sessão, sem autorização, excesso no policer por classe, fila cheia no scheduler, bloqueio A1, meter A2). Nas VNFs, "encaminhados" são os pacotes que saíram das duas interfaces (contadores do kernel), por isso a fw e o cl contam também o sentido ascendente, que não passa no po nem no sc.
+- **Classes de tráfego**: débito, descartes (policer + scheduler), perdas (descartes / pacotes da classe) e fila de cada classe no scheduler, e o atraso de fila no gargalo (bytes em fila / 10 Mbit/s, como no `trafego.py`). A latência fim a fim por classe só se mede durante as experiências (irtt e curl), por isso aparece na última página.
+- **Controlador e sessões**: parâmetros atuais vs C2 e a sua evolução, bloqueios A1, limites A2, sessões ativas e a lista de eventos, filtrável por tipo.
+- **Resultados das experiências**: escolhe-se uma pasta de `resultados/` e compara-se cada configuração (C0–C3) nas métricas do `resumo.csv` (média das repetições).
+
+O `make painel-sim` usa `monitor/simulador.py`, que serve as mesmas rotas noutras portas (9201/9202) com um guião de 120 s (tráfego normal, ajustes de QoS, A1, A2, sessões) e escreve eventos em `/tmp/qosi-sim`. Serve só para experimentar o painel sem a topologia: os dados não vêm da rede e o painel mostra um aviso enquanto os vê. Também corre fora da VM, com Python e Streamlit:
+
+```bash
+python3 monitor/simulador.py &
+QOSI_RUN=/tmp/qosi-sim streamlit run monitor/painel.py
+```
+
+As contas do painel têm testes unitários em `testes/test_painel.py` (correm com o `make unitarios`).
 
 ## Estrutura
 
@@ -288,10 +318,10 @@ vnf/                      imagem das VNFs (qosi/vnf) e os scripts de cada funç�
 topologias/               cadeia_minima.py (validação) e topologia.py (topologia completa)
 testes/                   gerador de tráfego (trafego.py), testes E1 (e1.py), controlo de acesso (acesso.py),
                           controlador (controlador.py), calibração dos limiares (calibracao*.py), experiências finais
-                          (experiencias*.py) e unitários (test_*.py)
+                          (experiencias*.py) e unitários (test_*.py, incluindo as contas do painel)
 acesso/                   portal cativo, gestor de sessões, cliente e credenciais
 controlador/              controlador C3: coletor sFlow, política, atuadores, OVS
-monitor/                  exportador de métricas para o Prometheus
+monitor/                  exportador de métricas (Prometheus) e painel Streamlit (painel.py, fontes.py, simulador.py)
 scripts/                  verificação do ambiente e utilitários
 docs/                     proposta e notas
 ```

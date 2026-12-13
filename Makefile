@@ -9,18 +9,23 @@ REP ?= 1
 
 ifneq ($(shell hostname),qosi-tp3)
 # ---------------------------------------------------------------- no host
-.PHONY: $(TARGETS) up
+.PHONY: $(TARGETS) up painel painel-sim
 .DEFAULT_GOAL := ajuda
 
 up:
 	vagrant up
+
+# o painel corre na VM; o túnel SSH leva-o a http://localhost:8501 no host
+painel painel-sim:
+	@echo "painel em http://localhost:8501 (Ctrl+C desliga)"
+	@vagrant ssh -c "cd /vagrant && make $@ $(MAKEOVERRIDES)" -- -L 8501:localhost:8501
 
 $(TARGETS):
 	@vagrant ssh -c "cd /vagrant && make $@ $(MAKEOVERRIDES)"
 
 else
 # ---------------------------------------------------------------- na VM
-.PHONY: $(TARGETS)
+.PHONY: $(TARGETS) painel painel-sim painel-deps
 
 ajuda:
 	@echo "make verificar  - confirma ferramentas, serviços e funções do kernel"
@@ -44,6 +49,8 @@ ajuda:
 	@echo "make experiencias - experiências finais (EXP=carga,overhead,dinamico,acesso,a1,a2 REP=5 DURACAO=60)"
 	@echo "make unitarios  - testes unitários da política do controlador e do sFlow"
 	@echo "make monitor    - exportador de métricas em http://<vm>:9101/metrics"
+	@echo "make painel     - painel Streamlit em http://localhost:8501 (arranca o exportador se preciso)"
+	@echo "make painel-sim - o painel com dados simulados (não precisa da topologia)"
 	@echo "make limpar     - remove sessões/contentores/bridges que tenham ficado"
 	@echo "(no host: 'make up' cria/arranca a VM)"
 
@@ -138,8 +145,32 @@ unitarios:
 monitor:
 	$(PY) monitor/exportador.py
 
+# ---------------------------------------------------------------- painel (Streamlit)
+PAINEL_VENV := /opt/qosi-painel
+STREAMLIT = $(PAINEL_VENV)/bin/streamlit run monitor/painel.py --server.address 0.0.0.0 \
+	--server.port 8501 --server.headless true --browser.gatherUsageStats false
+
+painel-deps:
+	@test -x $(PAINEL_VENV)/bin/streamlit || { sudo python3 -m venv $(PAINEL_VENV) && \
+		sudo $(PAINEL_VENV)/bin/pip install -q -r monitor/requisitos.txt; }
+
+# o exportador fica a correr em segundo plano depois de o painel desligar (make limpar pára-o)
+painel: painel-deps
+	@curl -sf -o /dev/null --max-time 5 http://127.0.0.1:9101/metrics || { \
+		echo "a arrancar o exportador (log em /tmp/qosi-exportador.log)"; \
+		sudo -b sh -c '/opt/core/venv/bin/python monitor/exportador.py > /tmp/qosi-exportador.log 2>&1'; sleep 2; }
+	$(STREAMLIT)
+
+# simulador noutras portas (9201/9202), para não chocar com o exportador e o controlador verdadeiros
+painel-sim: painel-deps
+	@python3 monitor/simulador.py --porta-exportador 9201 --porta-controlador 9202 & SIM=$$!; \
+	trap "kill $$SIM 2>/dev/null" EXIT INT TERM; sleep 1; \
+	QOSI_RUN=/tmp/qosi-sim QOSI_EXPORTADOR=http://127.0.0.1:9201/metrics \
+	QOSI_CONTROLADOR=http://127.0.0.1:9202/estado $(STREAMLIT)
+
 limpar:
 	-$(PY) topologias/topologia.py --parar
+	-sudo pkill -f '[m]onitor/exportador.py'
 	-sudo pkill -f '[a]cesso/portal.py'
 	-sudo /opt/core/venv/bin/core-cleanup
 	-sudo docker rm -f vnf1 fw cl po sc

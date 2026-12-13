@@ -265,6 +265,7 @@ A numeração do relatório (a da proposta: E2 carga, E3 dinâmico, E4 A1, E4b a
 | `acesso` | host externo a tentar ligar-se a um cliente, cliente sem sessão, logout a meio e novo login, com tráfego legítimo a correr | C2, C3 |
 | `a1` | flood externo a um cliente (20–45 s): VoIP, vídeo e bulk antes e durante, CPU da firewall, tempo de mitigação | C0, C2, C3 |
 | `a2` | cliente comprometido em flood para fora (20–45 s): VoIP ascendente, download de outro cliente, tempo de mitigação | C0, C2, C3 |
+| `equidade` | equidade × débito do policer: três clientes bulk com 8, 2 e 1 fluxos TCP (0–30 s), depois só o de 8 fluxos; débito por cliente, índice de Jain, débito total com todos e sozinho | C0, C1, C2, C3 |
 
 ```bash
 make experiencias                       # todas (~4 h; a carga é a mais longa)

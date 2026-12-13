@@ -20,6 +20,8 @@ a 95 % (t de Student) de cada métrica.
             vídeo e bulk: C0 (sem proteção), C2 (firewall) e C3 (controlador).
   a2        cliente comprometido em flood para fora dos 20 aos 45 s: VoIP ascendente
             e download de outro cliente, em C0, C2 e C3.
+  equidade  equidade (Jain) contra débito total do bulk: três clientes com 8, 2 e 1
+            fluxos TCP (0–30 s) e depois só o de 8 fluxos, em C0, C1, C2 e C3.
 
     sudo /opt/core/venv/bin/python testes/experiencias.py --exp carga,a1 --rep 5 --duracao 60
     sudo /opt/core/venv/bin/python testes/experiencias.py --exp carga --cargas 50,100,120 --config C0,C3
@@ -51,9 +53,9 @@ for _d in ("topologias", "testes", "acesso", "controlador"):
     sys.path.insert(0, str(RAIZ / _d))
 
 # Numeração das experiências no relatório: muda só aqui (aparece nos resumos e gráficos)
-NUMERO = {"carga": "E2", "dinamico": "E3", "a1": "E4", "acesso": "E4b", "a2": "E5", "overhead": "E6"}
+NUMERO = {"carga": "E2", "dinamico": "E3", "a1": "E4", "acesso": "E4b", "a2": "E5", "overhead": "E6", "equidade": "E7"}
 # segue a proposta: E4/E5 são os ataques A1/A2 (o E4b é o acesso por sessões, extra ao A1);
-# a fronteira de confiança está no E1; o E7 (equidade × débito do policer) ainda não existe
+# a fronteira de confiança está no E1
 
 GARGALO_MBPS = 10.0
 SC_BPS = 9.5e6            # débito do HTB do scheduler (vnf-scheduler, TOTAL)
@@ -456,6 +458,36 @@ class Dinamico(Experiencia):
         return m
 
 
+class Equidade(Experiencia):
+    """Contrapartida do policiamento por cliente: equidade (Jain) contra débito total.
+
+    0–30 s: três clientes bulk com procura desigual (8, 2 e 1 fluxos TCP);
+    30 s–fim: só o cliente de 8 fluxos, para ver quanto débito o limite por cliente desperdiça.
+    """
+    nome = "equidade"
+    configs = ("C0", "C1", "C2", "C3")
+    FLUXOS = {"cli-bulk1": 8, "cli-bulk2": 2, "cli-bulk3": 1}
+    T_TODOS = 30
+
+    def correr(self, config, par, d):
+        a, ip, dur = self.amb, self.amb.ip, self.dur
+        for k, (cli, n) in enumerate(self.FLUXOS.items()):
+            t = dur if k == 0 else self.T_TODOS
+            a.fundo(cli, f"iperf3 -c {ip['srv-web']} -p {5202 + k} -R -P {n} -t {t} -J > {d}/bulk{k + 1}.json")
+        a.fundo("cli-voip", f"irtt client -i 20ms -l 172 -d {dur}s -q -o {d}/voip.json {ip['srv-voip']}:2112")
+        time.sleep(dur + 3)
+        for k in (1, 2, 3):
+            esperar_json(d / f"bulk{k}.json", 10)
+        todos = [iperf(d / f"bulk{k}.json", 5, self.T_TODOS) for k in (1, 2, 3)]
+        ok = [x for x in todos if x == x]
+        jain = sum(ok) ** 2 / (len(ok) * sum(x * x for x in ok)) if ok and any(ok) else float("nan")
+        v = irtt(d / "voip.json", 2)
+        return {"bulk1_8fluxos_mbps": todos[0], "bulk2_2fluxos_mbps": todos[1], "bulk3_1fluxo_mbps": todos[2],
+                "jain": jain, "total_todos_mbps": sum(ok) if ok else float("nan"),
+                "total_sozinho_mbps": iperf(d / "bulk1.json", self.T_TODOS + 5, dur),
+                "voip_atraso_p95_ms": v.get("p95")}
+
+
 class Acesso(Experiencia):
     nome = "acesso"
     configs = ("C2", "C3")
@@ -577,7 +609,7 @@ class A2(Experiencia):
 
 
 # as mais curtas primeiro; a carga (24 variantes) é a mais longa
-EXPERIENCIAS = {e.nome: e for e in (Overhead, Dinamico, Acesso, A1, A2, Carga)}
+EXPERIENCIAS = {e.nome: e for e in (Overhead, Dinamico, Acesso, A1, A2, Equidade, Carga)}
 
 
 # ================================================================== resumo
@@ -678,8 +710,8 @@ def main() -> int:
     for n in nomes:
         if n not in EXPERIENCIAS:
             ap.error(f"experiência desconhecida: {n} ({', '.join(EXPERIENCIAS)})")
-    if a.duracao < 50 and any(n in ("dinamico", "acesso", "a1", "a2") for n in nomes):
-        ap.error("dinamico, acesso, a1 e a2 têm uma linha temporal fixa: --duracao tem de ser >= 50")
+    if a.duracao < 50 and any(n in ("dinamico", "acesso", "a1", "a2", "equidade") for n in nomes):
+        ap.error("dinamico, acesso, a1, a2 e equidade têm uma linha temporal fixa: --duracao tem de ser >= 50")
     so = {c.strip().upper() for c in a.config.split(",") if c.strip()}
     amb = Ambiente()
     os.environ["QOSI_EVENTOS_ECRA"] = "0"

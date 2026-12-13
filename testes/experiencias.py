@@ -57,9 +57,12 @@ GARGALO_MBPS = 10.0
 SC_BPS = 9.5e6            # débito do HTB do scheduler (vnf-scheduler, TOTAL)
 VOIP_MBPS = 0.08          # irtt a 20 ms com 172 B
 VIDEO_MBPS = 4.0
+VIDEO_IPERF = f"-b {VIDEO_MBPS:g}M"
 # vídeo a débito constante: o -b do iperf3 em TCP manda cada fatia de uma vez (rajadas de
-# ~100 KB por segundo que enchem o bfifo); o --fq-rate faz o kernel espaçar os pacotes
-VIDEO_IPERF = f"-b {VIDEO_MBPS:g}M --fq-rate {VIDEO_MBPS:g}M"
+# ~100 KB por segundo que enchem o bfifo) e em -R o servidor ignora o --fq-rate. Por isso o
+# srv-video espaça os pacotes com o qdisc fq (pacing por fluxo) um pouco acima do débito
+# útil, para cobrir os cabeçalhos.
+PACING_VIDEO = "tc qdisc replace dev eth0 root fq maxrate 4200kbit"
 T_ATAQUE = (20, 45)       # janela dos ataques A1/A2 (s desde o início)
 # t de Student a 95 % (bilateral) por graus de liberdade
 T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262,
@@ -186,6 +189,7 @@ class Ambiente:
         self.topo.aplicar_modo(self.core, "cadeia" if config in ("C2", "C3") else "transparente",
                                autenticacao=config == "C3")
         self.trafego.preparar_servidores(self.nos, d)
+        self.nos.cmd("srv-video", PACING_VIDEO)
         self.ctl = self.trafego.iniciar_c3(self.nos, d) if config == "C3" else None
         time.sleep(2)
 
@@ -205,6 +209,7 @@ class Ambiente:
     def final(self) -> None:
         self.topo.configurar_gargalo("C0")
         self.topo.aplicar_modo(self.core, "transparente")
+        self.nos.cmd("srv-video", "tc qdisc del dev eth0 root 2>/dev/null || true")
 
     # --- utilitários
     def fundo(self, no: str, c: str) -> None:

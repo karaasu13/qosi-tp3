@@ -54,6 +54,7 @@ for _d in ("topologias", "testes", "acesso", "controlador"):
 NUMERO = {"carga": "E2", "overhead": "E3", "acesso": "E4", "dinamico": "E5", "a1": "E6", "a2": "E7"}
 
 GARGALO_MBPS = 10.0
+SC_BPS = 9.5e6  # débito do HTB do scheduler (vnf-scheduler, TOTAL)
 VOIP_MBPS = 0.08          # irtt a 20 ms com 172 B
 VIDEO_MBPS = 4.0
 T_ATAQUE = (20, 45)       # janela dos ataques A1/A2 (s desde o início)
@@ -114,6 +115,17 @@ def iperf(f: Path, a: float = 0, b: float = 1e9) -> float:
         return float("nan")
     ints = [i["sum"] for i in j.get("intervals", []) if a <= i["sum"]["start"] < b]
     return sum(i["bits_per_second"] for i in ints) / len(ints) / 1e6 if ints else float("nan")
+
+
+def esperar_json(f: Path, limite: float) -> None:
+    """O iperf3 só escreve o JSON quando acaba: espera que o ficheiro esteja completo."""
+    fim = time.time() + limite
+    while time.time() < fim:
+        try:
+            json.loads(f.read_text())
+            return
+        except (OSError, ValueError):
+            time.sleep(0.5)
 
 
 def iperf_perdas(f: Path) -> float:
@@ -212,27 +224,71 @@ class Ambiente:
             return {}
 
 
-class CPU(threading.Thread):
-    """% de CPU de cada VNF (docker stats), amostrado durante a medição."""
+class CPU:
+    """CPU gasta durante a medição, por diferença de contadores (não por amostras).
+
+    - por VNF: usage_usec do cgroup v2 do contentor (/sys/fs/cgroup/cpu.stat), em % de um núcleo.
+      O reencaminhamento (tc, nftables, OVS) corre no kernel, em softirq, e quase nunca é
+      contado no cgroup do contentor, por isso estes valores ficam perto de 0;
+    - softirq e sistema: da VM inteira (/proc/stat), em % de um núcleo, que é onde o custo
+      do caminho de dados aparece.
+    """
 
     def __init__(self, vnfs=("fw", "cl", "po", "sc")):
-        super().__init__(daemon=True)
-        self.vnfs, self.amostras, self.parar = vnfs, {v: [] for v in vnfs}, threading.Event()
+        self.vnfs, self.a, self.b = vnfs, None, None
 
-    def run(self):
-        while not self.parar.is_set():
-            out = subprocess.run(["docker", "stats", "--no-stream", "--format", "{{.Name}};{{.CPUPerc}}",
-                                  *self.vnfs], text=True, capture_output=True).stdout
-            for ln in out.splitlines():
-                n, _, v = ln.partition(";")
-                if n in self.amostras:
-                    try:
-                        self.amostras[n].append(float(v.strip().rstrip("%")))
-                    except ValueError:
-                        pass
+    @staticmethod
+    def _cgroup(vnf: str) -> float:
+        r = subprocess.run(["docker", "exec", vnf, "cat", "/sys/fs/cgroup/cpu.stat"],
+                           text=True, capture_output=True)
+        for ln in r.stdout.splitlines():
+            k, _, v = ln.partition(" ")
+            if k == "usage_usec":
+                return int(v) / 1e6
+        return float("nan")
+
+    @staticmethod
+    def _proc() -> dict:
+        c = Path("/proc/stat").read_text().splitlines()[0].split()[1:]
+        hz = os.sysconf("SC_CLK_TCK")
+        return {"sistema": int(c[2]) / hz, "softirq": int(c[6]) / hz}
+
+    def _ler(self) -> dict:
+        return {"t": time.monotonic(), **{v: self._cgroup(v) for v in self.vnfs}, **self._proc()}
+
+    def start(self):
+        self.a = self._ler()
+
+    def parar(self):
+        self.b = self._ler()
 
     def media(self) -> dict:
-        return {v: statistics.mean(a) if a else float("nan") for v, a in self.amostras.items()}
+        if not (self.a and self.b):
+            return {}
+        dt = self.b["t"] - self.a["t"]
+        return {k: (self.b[k] - self.a[k]) / dt * 100 for k in (*self.vnfs, "softirq", "sistema")}
+
+
+class FilaScheduler(threading.Thread):
+    """Backlog do HTB do scheduler (sc, eth1) a cada 0,2 s. Na cadeia o scheduler fica a
+    9,5 Mbit/s, abaixo do gargalo, por isso a fila passa do gargalo para aqui (C2/C3)."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.amostras, self.parar = [], threading.Event()
+
+    def run(self):
+        t0 = time.time()
+        while not self.parar.is_set():
+            r = subprocess.run(["docker", "exec", "sc", "tc", "-s", "-j", "qdisc", "show", "dev", "eth1"],
+                               text=True, capture_output=True)
+            try:
+                b = sum(q.get("backlog", 0) for q in json.loads(r.stdout or "[]") if q.get("kind") != "htb")
+            except ValueError:
+                b = None
+            if b is not None:
+                self.amostras.append((round(time.time() - t0, 2), b))
+            time.sleep(0.2)
 
 
 def eventos_desde(t: float, tipo: str = None) -> list:
@@ -270,6 +326,9 @@ class Carga(Experiencia):
         bulk = max(0.0, L / 100 * GARGALO_MBPS - VIDEO_MBPS - VOIP_MBPS)
         fila = a.trafego.AmostradorFila(a.topo.gargalo_devs()[0])
         fila.start()
+        fsc = FilaScheduler() if config in ("C2", "C3") else None
+        if fsc:
+            fsc.start()
         if bulk > 0:
             for k, cli in enumerate(("cli-bulk1", "cli-bulk2", "cli-bulk3")):
                 a.fundo(cli, f"iperf3 -c {ip['srv-web']} -p {5202 + k} -u -R -b {bulk / 3:.3f}M -l 1400 "
@@ -281,9 +340,15 @@ class Carga(Experiencia):
         time.sleep(4)
         fila.parar.set()
         fila.join()
+        if fsc:
+            fsc.parar.set()
+            fsc.join()
         v = irtt(d / "voip.json", 2)
         dt = [x for x in fila.amostras if x[0] >= 4]
         kbit = a.topo.GARGALO_KBIT * 1000
+        # fila no caminho: gargalo (10 Mbit/s) + scheduler (9,5 Mbit/s), cada uma ao seu débito
+        sc = [x[1] for x in fsc.amostras if x[0] >= 4] if fsc else []
+        sc_ms = statistics.mean(sc) * 8 / SC_BPS * 1000 if sc else 0.0
         m = {"carga_pct": L, "bulk_oferecido_mbps": round(bulk, 3),
              "voip_atraso_p50_ms": v.get("p50"), "voip_atraso_p95_ms": v.get("p95"),
              "voip_atraso_p99_ms": v.get("p99"), "voip_jitter_ms": v.get("jitter"),
@@ -293,6 +358,8 @@ class Carga(Experiencia):
              if bulk else 0.0,
              "fila_media_ms": statistics.mean(x[1] for x in dt) * 8 / kbit * 1000 if dt else float("nan"),
              "fila_max_ms": max(x[1] for x in dt) * 8 / kbit * 1000 if dt else float("nan")}
+        m["fila_sc_media_ms"] = sc_ms if fsc else float("nan")
+        m["fila_total_media_ms"] = m["fila_media_ms"] + sc_ms
         return m
 
 
@@ -334,7 +401,8 @@ class Overhead(Experiencia):
             cpu.start()
             a.nos.cmd("cli-voip", f"irtt client -i 10ms -l 172 -d {dur}s -q -o {d}/voip.json "
                                   f"{ip['srv-voip']}:2112")
-            cpu.parar.set()
+            cpu.parar()
+            esperar_json(d / "fundo.json", 15)
         finally:
             subprocess.run(["ovs-ofctl", "del-flows", a.topo.bridge("ovs-sn"), f"cookie={self.COOKIE:#x}/-1"],
                            check=False)
@@ -343,8 +411,8 @@ class Overhead(Experiencia):
         return {"atraso_p50_ms": v.get("p50"), "atraso_p95_ms": v.get("p95"), "rtt_p50_ms": v.get("rtt_p50"),
                 "jitter_ms": v.get("jitter"), "perdas_pct": v.get("perdas"),
                 "fundo_mbps": iperf(d / "fundo.json", 4),
-                **{f"cpu_{k}_pct": x for k, x in c.items()},
-                "cpu_total_pct": sum(x for x in c.values() if x == x)}
+                **{f"cpu_{k}_pct": c.get(k) for k in ("fw", "cl", "po", "sc")},
+                "cpu_softirq_pct": c.get("softirq"), "cpu_sistema_pct": c.get("sistema")}
 
 
 class Dinamico(Experiencia):
@@ -454,7 +522,7 @@ class A1(Experiencia):
         cpu.start()
         a.fundo("atacante", f"timeout {T_ATAQUE[1] - T_ATAQUE[0]} hping3 --udp -p 9999 --flood {ip['cli-web']}")
         time.sleep(T_ATAQUE[1] - T_ATAQUE[0])
-        cpu.parar.set()
+        cpu.parar()
         fw1 = a.contadores_fw()
         time.sleep(max(0, dur + 2 - (time.time() - t0)))
         ta, tb = T_ATAQUE
@@ -464,7 +532,7 @@ class A1(Experiencia):
              "video_antes_mbps": iperf(d / "video.json", 5, ta), "video_ataque_mbps": iperf(d / "video.json", ta + 1, tb),
              "bulk_antes_mbps": iperf(d / "bulk.json", 5, ta), "bulk_ataque_mbps": iperf(d / "bulk.json", ta + 1, tb),
              "fw_bloqueados_ataque": fw1.get("bloqueados", 0) - fw0.get("bloqueados", 0),
-             "cpu_fw_ataque_pct": cpu.media().get("fw")}
+             "cpu_fw_ataque_pct": cpu.media().get("fw"), "cpu_softirq_ataque_pct": cpu.media().get("softirq")}
         if config == "C3":
             b = eventos_desde(t_at, "a1_bloqueio")
             m["mitigacao_s"] = b[0]["t"] - t_at if b else float("nan")

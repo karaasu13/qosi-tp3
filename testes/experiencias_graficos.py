@@ -36,11 +36,12 @@ TITULOS = {
     "voip_jitter_ms": "VoIP: jitter (ms)", "voip_perdas_pct": "VoIP: perdas (%)",
     "video_mbps": "Vídeo: débito (Mbit/s)", "fila_media_ms": "Fila do gargalo: média (ms)",
     "bulk_recebido_mbps": "Bulk: débito recebido (Mbit/s)",
+    "fila_total_media_ms": "Fila no caminho (gargalo + scheduler): média (ms)",
 }
-CARGA = ["voip_atraso_p95_ms", "voip_jitter_ms", "voip_perdas_pct", "video_mbps", "fila_media_ms",
+CARGA = ["voip_atraso_p95_ms", "voip_jitter_ms", "voip_perdas_pct", "video_mbps", "fila_total_media_ms",
          "bulk_recebido_mbps"]
 LOG = {"voip_atraso_p95_ms", "voip_atraso_p50_ms", "voip_p95_antes_ms", "voip_p95_ataque_ms",
-       "voip_sobe_p95_antes_ms", "voip_sobe_p95_ataque_ms", "fila_media_ms", "atraso_p95_ms"}
+       "voip_sobe_p95_antes_ms", "voip_sobe_p95_ataque_ms", "fila_media_ms", "fila_total_media_ms", "atraso_p95_ms"}
 
 
 def ler(f: Path) -> list:

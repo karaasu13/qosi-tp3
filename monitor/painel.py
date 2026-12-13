@@ -90,7 +90,7 @@ def grafico(df: pd.DataFrame, y: str, titulo: str, cor: str = "classe", escala=N
 def num(x, casas=0) -> str:
     if x is None:
         return "—"
-    return f"{x:,.{casas}f}".replace(",", " ")
+    return f"{x:,.{casas}f}".replace(",", "\u00a0")   # espaço que não parte a linha
 
 
 # ------------------------------------------------------------------ cabeçalho
@@ -102,16 +102,15 @@ def cabecalho(at: dict) -> None:
                    "não vêm da rede.", icon="🧪")
     c1, c2, c3, c4 = st.columns(4)
     if m is None:
-        c1.error("Exportador sem resposta (make monitor)", icon="⛔")
+        c1.error("Exportador parado", icon="⛔")
     elif f.modo_cadeia(m):
-        c1.success("Exportador: VNFs em modo cadeia", icon="✅")
+        c1.success("VNFs em modo cadeia", icon="✅")
     else:
-        c1.info("Exportador: VNFs em modo transparente", icon="ℹ️")
+        c1.info("VNFs transparentes", icon="ℹ️")
     if est is None:
-        c2.warning("Controlador desligado (make controlador)", icon="⏸️")
+        c2.warning("Controlador desligado", icon="⏸️")
     else:
-        c2.success(f"Controlador ligado ({'QoS dinâmico ativo' if est.get('qos_ativo') else 'QoS em espera'})",
-                   icon="✅")
+        c2.success("Controlador ligado" + ("" if est.get("qos_ativo") else " (QoS em espera)"), icon="✅")
     sess = len(est.get("sessoes", [])) if est else (f.soma(m, "qosi_fw_sessoes_ativas") if m else None)
     c3.metric("Sessões ativas", num(sess))
     cont = (est or {}).get("contagem", {})
@@ -119,9 +118,8 @@ def cabecalho(at: dict) -> None:
 
 
 # ------------------------------------------------------------------ cadeia
-CARTAO = """
-<div style="border:2px solid {borda};border-radius:10px;padding:8px 10px;height:100%;
-            background:{fundo};font-size:0.85rem;line-height:1.35">
+CARTAO = """<div style="flex:1 1 0;min-width:118px;border:2px solid {borda};
+  border-radius:10px;padding:8px 10px;background:{fundo};font-size:0.85rem;line-height:1.35">
   <div style="font-weight:700;font-size:1.05rem">{nome}</div>
   <div style="color:#666;min-height:2.4em">{papel}</div>
   <div style="font-size:1.35rem;font-weight:700;color:#1a7f37">{enc}</div>
@@ -131,6 +129,7 @@ CARTAO = """
   <div style="color:#888;margin-top:6px">total: {enc_t} / {desc_t}</div>
   <div style="color:#b42318;margin-top:4px">{detalhe}</div>
 </div>"""
+SETA = '<div style="flex:0 0 auto;align-self:center;font-size:1.5rem;color:#888">→</div>'
 
 
 def pagina_cadeia(at: dict) -> None:
@@ -140,20 +139,18 @@ def pagina_cadeia(at: dict) -> None:
         return
     nos = linhas[-1]["cadeia"]
     st.subheader("Cadeia de VNFs (sentido descendente: servidores → clientes)")
-    cols = st.columns([4, 1] * (len(nos) - 1) + [4])
-    for i, n in enumerate(nos):
+    cartoes = []
+    for n in nos:
         dpps = n["descartados_pps"] or 0
         det = "<br>".join(f"{k}: {num(v, 1)}/s" for k, v in n["detalhe"].items() if v > 0.05)
-        cols[2 * i].markdown(CARTAO.format(
+        cartoes.append(CARTAO.format(
             nome=n["nome"], papel=n["papel"], rotulo=n["rotulo"],
             enc=num(n["encaminhados_pps"], 0), desc=num(n["descartados_pps"], 1),
             enc_t=num(n["encaminhados_total"]), desc_t=num(n["descartados_total"]),
             cor_desc="#b42318" if dpps > 0.05 else "#888", detalhe=det,
-            borda="#b42318" if dpps > 0.05 else "#d0d7de", fundo="#fff5f5" if dpps > 0.05 else "#ffffff"),
-            unsafe_allow_html=True)
-        if i < len(nos) - 1:
-            cols[2 * i + 1].markdown("<div style='text-align:center;font-size:2rem;padding-top:4.5rem'>→</div>",
-                                     unsafe_allow_html=True)
+            borda="#b42318" if dpps > 0.05 else "#d0d7de", fundo="#fff5f5" if dpps > 0.05 else "#ffffff"))
+    st.markdown('<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:stretch">'
+                + SETA.join(cartoes) + "</div>", unsafe_allow_html=True)
     st.caption("Encaminhados: nas VNFs são os pacotes que saíram das duas interfaces (contadores do kernel), "
                "por isso a firewall e o classifier contam também o sentido ascendente, que não passa no policer "
                "nem no scheduler. Descartados: os contadores da própria função (nftables, tc police, HTB, fila "
@@ -336,9 +333,9 @@ def resultados_experiencias(pasta) -> None:
     df["ic_baixo"] = df["media"] - df["ic95"].fillna(0)
     df["ic_alto"] = df["media"] + df["ic95"].fillna(0)
     metricas = list(dict.fromkeys(df["metrica"]))
-    n = sorted(set(df["n"]))
+    n = sorted(set(df["n"]) - {0})   # n = 0: métrica que não se aplica a essa variante
     st.caption(f"make experiencias: média e intervalo de confiança a 95 % (t de Student) de "
-               f"{'/'.join(map(str, n))} execuções por variante, em {pasta.name}/{d.name}/resumo.csv.")
+               f"{'/'.join(map(str, n)) or '0'} execuções por variante, em {pasta.name}/{d.name}/resumo.csv.")
     escolha = st.multiselect("Métricas", metricas, default=metricas[:4], key=f"met-{d}")
     por_carga = df["carga"].notna().all()
     ordem = list(dict.fromkeys(df["variante"]))

@@ -174,6 +174,7 @@ def classes(ant: dict, at: dict) -> dict:
     descartes_pps  descartes no policer (excesso) + no scheduler (fila cheia)
     perdas_pct     descartes / (enviados + descartes) da classe, no policer e no scheduler
     fila_kb        ocupação da fila da classe no scheduler, no instante da leitura
+    atraso_ms      atraso de fila da classe: bytes em fila / débito de saída da classe
     """
     m0, m1 = (ant or {}).get("m") or [], at.get("m") or []
     dt = at["t"] - ant["t"] if ant else 0
@@ -194,10 +195,14 @@ def classes(ant: dict, at: dict) -> dict:
         if None in (b, env, dpo, dsc):
             continue
         desc = dpo + dsc
-        res[c] = {"mbps": b * 8 / 1e6, "pps": env, "descartes_pps": desc,
+        mbps = b * 8 / 1e6
+        fila_kb = soma(m1, "qosi_sc_fila_bytes", classe=c) / 1000
+        res[c] = {"mbps": mbps, "pps": env, "descartes_pps": desc,
                   "descartes_policer_pps": dpo, "descartes_scheduler_pps": dsc,
                   "perdas_pct": 100 * desc / (env + desc) if env + desc > 0 else 0.0,
-                  "fila_kb": soma(m1, "qosi_sc_fila_bytes", classe=c) / 1000}
+                  "fila_kb": fila_kb,
+                  # tempo para a classe escoar o que tem em fila ao débito a que está a sair
+                  "atraso_ms": fila_kb * 8 / mbps if mbps > 0.05 else None}
     return res
 
 

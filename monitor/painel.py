@@ -24,8 +24,13 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fontes as f  # noqa: E402
+from fluxo import cadeia_animada  # noqa: E402
 
 st.set_page_config(page_title="TP3 QoSI — painel", page_icon="📶", layout="wide")
+# Enquanto o fragmento volta a correr, o Streamlit esbate os elementos antigos (data-stale): com
+# atualizações a cada 1–2 s isso faz o painel piscar sem parar. Os valores antigos ficam visíveis
+# até chegarem os novos.
+st.html("<style>[data-stale='true']{opacity:1 !important;transition:none !important}</style>")
 
 COR = {"ef": "#d62728", "af4": "#1f77b4", "be": "#2ca02c", "le": "#9467bd"}
 ESCALA_CLASSES = alt.Scale(domain=[f.NOME_CLASSE[c] for c in f.CLASSES], range=[COR[c] for c in f.CLASSES])
@@ -34,7 +39,7 @@ PARAMETROS = {"ef": "EF", "af4": "AF4", "be": "BE", "le": "LE", "bulk": "bulk/cl
 # ------------------------------------------------------------------ barra lateral
 st.sidebar.title("TP3 QoSI")
 st.sidebar.caption("Monitorização e Controlo de QoS via VNFs — Grupo 10")
-pagina = st.sidebar.radio("Página", ["Cadeia ao vivo", "Classes de tráfego", "Controlador e sessões",
+pagina = st.sidebar.radio("Página", ["Ao vivo", "Controlador e sessões",
                                      "Resultados das experiências"])
 intervalo = st.sidebar.select_slider("Atualizar a cada (s)", [1, 2, 5], value=2)
 janela_min = st.sidebar.select_slider("Janela dos gráficos (min)", [1, 2, 5, 10, 15], value=5)
@@ -118,88 +123,60 @@ def cabecalho(at: dict) -> None:
 
 
 # ------------------------------------------------------------------ cadeia
-CARTAO = """<div style="flex:1 1 0;min-width:118px;border:2px solid {borda};
-  border-radius:10px;padding:8px 10px;background:{fundo};font-size:0.85rem;line-height:1.35">
-  <div style="font-weight:700;font-size:1.05rem">{nome}</div>
-  <div style="color:#666;min-height:2.4em">{papel}</div>
-  <div style="font-size:1.35rem;font-weight:700;color:#1a7f37">{enc}</div>
-  <div style="color:#555">pacotes/s {rotulo}</div>
-  <div style="font-size:1.35rem;font-weight:700;color:{cor_desc};margin-top:4px">{desc}</div>
-  <div style="color:#555">descartados/s</div>
-  <div style="color:#888;margin-top:6px">total: {enc_t} / {desc_t}</div>
-  <div style="color:#b42318;margin-top:4px">{detalhe}</div>
-</div>"""
-SETA = '<div style="flex:0 0 auto;align-self:center;font-size:1.5rem;color:#888">→</div>'
-
-
-def pagina_cadeia(at: dict) -> None:
+def pagina_ao_vivo(at: dict) -> None:
     linhas = janela()
     if not linhas:
-        st.info("À espera de duas leituras do exportador para calcular pacotes/s.")
+        st.info("À espera de duas leituras do exportador.")
         return
-    nos = linhas[-1]["cadeia"]
-    st.subheader("Cadeia de VNFs (sentido descendente: servidores → clientes)")
-    cartoes = []
-    for n in nos:
-        dpps = n["descartados_pps"] or 0
-        det = "<br>".join(f"{k}: {num(v, 1)}/s" for k, v in n["detalhe"].items() if v > 0.05)
-        cartoes.append(CARTAO.format(
-            nome=n["nome"], papel=n["papel"], rotulo=n["rotulo"],
-            enc=num(n["encaminhados_pps"], 0), desc=num(n["descartados_pps"], 1),
-            enc_t=num(n["encaminhados_total"]), desc_t=num(n["descartados_total"]),
-            cor_desc="#b42318" if dpps > 0.05 else "#888", detalhe=det,
-            borda="#b42318" if dpps > 0.05 else "#d0d7de", fundo="#fff5f5" if dpps > 0.05 else "#ffffff"))
-    st.markdown('<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:stretch">'
-                + SETA.join(cartoes) + "</div>", unsafe_allow_html=True)
-    st.caption("Encaminhados: nas VNFs são os pacotes que saíram das duas interfaces (contadores do kernel), "
-               "por isso a firewall e o classifier contam também o sentido ascendente, que não passa no policer "
-               "nem no scheduler. Descartados: os contadores da própria função (nftables, tc police, HTB, fila "
-               "do gargalo, regra drop do A1 no ovs-sn, meter do A2 no sw-acesso).")
+    ult = linhas[-1]
+    st.subheader("Cadeia de VNFs: servidores → clientes")
+    cadeia_animada(ult["cadeia"], ult["classes"])
+    leg = " &nbsp; ".join(f"<span style='color:{COR[c]}'>●</span> {f.NOME_CLASSE[c]}" for c in f.CLASSES)
+    st.markdown(f"<small>{leg} &nbsp; <span style='opacity:.6'>●</span> ainda sem classe &nbsp; "
+                "<span style='color:#e5484d'>●</span> descartado</small>", unsafe_allow_html=True)
 
-    df = pd.DataFrame([{"hora": hora(ln["t"]), "nó": n["nome"], "descartados": n["descartados_pps"]}
-                       for ln in linhas for n in ln["cadeia"] if n["descartados_pps"] is not None])
-    df2 = pd.DataFrame([{"hora": hora(ln["t"]), "nó": n["nome"], "encaminhados": n["encaminhados_pps"]}
-                        for ln in linhas for n in ln["cadeia"]
-                        if n["encaminhados_pps"] is not None and n["nome"] in f.VNFS_CADEIA])
+    # ---- classes de tráfego
+    dc = pd.DataFrame([{"hora": hora(ln["t"]), "classe": f.NOME_CLASSE[c], **v}
+                       for ln in linhas for c, v in ln["classes"].items()])
+    if linhas and not ult["classes"]:
+        st.info("VNFs em modo transparente: sem classes (make cadeia ou make controlador).")
     a, b = st.columns(2)
     with a:
-        grafico(df2, "encaminhados", "Pacotes/s que saem de cada VNF", cor="nó")
+        grafico(dc, "mbps", "Débito por classe (Mbit/s)", escala=ESCALA_CLASSES)
+        grafico(dc, "perdas_pct", "Perdas por classe (%)", escala=ESCALA_CLASSES)
+        grafico(dc.dropna(subset=["atraso_ms"]) if "atraso_ms" in dc else dc, "atraso_ms",
+                "Atraso de fila por classe no scheduler (ms)", escala=ESCALA_CLASSES)
     with b:
-        grafico(df, "descartados", "Descartados/s por nó", cor="nó", area=True)
+        grafico(dc, "descartes_pps", "Descartes por classe (pacotes/s)", escala=ESCALA_CLASSES)
+        dn = pd.DataFrame([{"hora": hora(ln["t"]), "nó": n["nome"], "descartados": n["descartados_pps"]}
+                           for ln in linhas for n in ln["cadeia"] if n["descartados_pps"] is not None])
+        grafico(dn, "descartados", "Descartes por nó da cadeia (pacotes/s)", cor="nó", area=True)
+        dg = pd.DataFrame([{"hora": hora(ln["t"]), "fila": "gargalo", "ms": ln["fila_gargalo_ms"]}
+                           for ln in linhas if ln["fila_gargalo_ms"] is not None])
+        grafico(dg, "ms", "Atraso de fila no gargalo (ms)", cor="fila")
 
-
-# ------------------------------------------------------------------ classes
-def pagina_classes(at: dict) -> None:
-    linhas = janela()
-    rows = [{"hora": hora(ln["t"]), "classe": f.NOME_CLASSE[c], **v}
-            for ln in linhas for c, v in ln["classes"].items()]
-    df = pd.DataFrame(rows)
-    st.subheader("Classes de tráfego (saída do scheduler para o gargalo)")
-    if linhas and linhas[-1]["classes"]:
-        ult = linhas[-1]["classes"]
-        for col, c in zip(st.columns(4), f.CLASSES):
-            v = ult.get(c)
-            if v:
-                col.metric(f.NOME_CLASSE[c], f"{v['mbps']:.2f} Mbit/s",
-                           f"{v['descartes_pps']:.1f} descartes/s · {v['perdas_pct']:.1f}% perdas",
-                           delta_color="inverse" if v["descartes_pps"] > 0 else "off")
-    elif linhas:
-        st.info("Sem contadores do scheduler: as VNFs estão em modo transparente (make cadeia).")
-    a, b = st.columns(2)
-    with a:
-        grafico(df, "mbps", "Débito por classe (Mbit/s)", escala=ESCALA_CLASSES)
-        grafico(df, "perdas_pct", "Perdas por classe (% descartada no policer + scheduler)",
-                escala=ESCALA_CLASSES)
-    with b:
-        grafico(df, "descartes_pps", "Descartes por classe (pacotes/s)", escala=ESCALA_CLASSES)
-        grafico(df, "fila_kb", "Fila de cada classe no scheduler (KB)", escala=ESCALA_CLASSES)
-    dg = pd.DataFrame([{"hora": hora(ln["t"]), "fila": "gargalo (descendente)", "ms": ln["fila_gargalo_ms"]}
-                       for ln in linhas if ln["fila_gargalo_ms"] is not None])
-    grafico(dg, "ms", "Atraso de fila no gargalo (ms = bytes em fila / 10 Mbit/s)", cor="fila", altura=180)
-    st.caption("Latência e perdas fim a fim de cada classe (atraso num sentido do irtt para o VoIP, tempo de "
-               "resposta do curl para a web) só se medem durante as experiências: ver «Resultados das "
-               "experiências». Aqui a latência ao vivo vê-se pelas filas (scheduler e gargalo), e as perdas pelos "
-               "descartes na cadeia.")
+    # ---- controlador: parâmetros e ações
+    dp = pd.DataFrame([{"hora": hora(ln["t"]), "parâmetro": PARAMETROS.get(k, k), "Mbit/s": v}
+                       for ln in linhas if ln["parametros"] for k, v in ln["parametros"].items()])
+    if dp.empty:
+        return
+    t0 = linhas[0]["t"]
+    ev = pd.DataFrame([{"hora": hora(e["t"]), "ação": e["categoria"], "descrição": e.get("msg", "")}
+                       for e in f.eventos() if e.get("t", 0) >= t0 and e["categoria"] in ("A1", "A2", "QoS")])
+    linha = alt.Chart(dp).mark_line(strokeWidth=2, interpolate="step-after").encode(
+        x=alt.X("hora:T", title=None, axis=alt.Axis(format="%H:%M:%S")),
+        y=alt.Y("Mbit/s:Q", title=None),
+        color=alt.Color("parâmetro:N", title=None, legend=alt.Legend(orient="top")),
+        tooltip=[alt.Tooltip("hora:T", format="%H:%M:%S"), "parâmetro", "Mbit/s"])
+    graf = linha
+    if not ev.empty:
+        graf = linha + alt.Chart(ev).mark_rule(strokeDash=[4, 3], strokeWidth=1.5).encode(
+            x="hora:T",
+            stroke=alt.Stroke("ação:N", title=None, legend=alt.Legend(orient="top"),
+                              scale=alt.Scale(domain=["A1", "A2", "QoS"], range=["#e5484d", "#f5a524", "#8e8e93"])),
+            tooltip=[alt.Tooltip("hora:T", format="%H:%M:%S"), "ação", "descrição"])
+    st.altair_chart(graf.properties(title="Controlador: parâmetros de QoS e ações (A1, A2, ajustes)",
+                                    height=230).resolve_scale(color="independent"), width="stretch")
 
 
 # ------------------------------------------------------------------ controlador e sessões
@@ -369,14 +346,11 @@ def resultados_experiencias(pasta) -> None:
 def ao_vivo():
     at = recolher()
     cabecalho(at)
-    if pagina == "Cadeia ao vivo":
-        pagina_cadeia(at)
-    elif pagina == "Classes de tráfego":
-        pagina_classes(at)
+    if pagina == "Ao vivo":
+        pagina_ao_vivo(at)
     elif pagina == "Controlador e sessões":
         pagina_controlador(at)
-    st.caption(f"Última leitura: {time.strftime('%H:%M:%S', time.localtime(at['t']))}"
-               + "".join(f" · {k}: {v}" for k, v in at["erros"].items()))
+    st.caption(f"Última leitura: {time.strftime('%H:%M:%S', time.localtime(at['t']))}")
 
 
 ao_vivo()

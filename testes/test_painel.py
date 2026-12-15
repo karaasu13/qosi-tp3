@@ -98,6 +98,7 @@ class TestClasses(unittest.TestCase):
         self.assertEqual(ef["descartes_pps"], (160 + 40) / 2)
         self.assertAlmostEqual(ef["perdas_pct"], 100 * 200 / 2000)
         self.assertEqual(ef["fila_kb"], 3.0)
+        self.assertAlmostEqual(ef["atraso_ms"], 3.0 * 8 / 1.0)   # 3 KB a 1 Mbit/s = 24 ms
 
     def test_fila_gargalo_em_ms(self):
         self.assertAlmostEqual(f.fila_gargalo_ms(leitura(1)), 125000 * 8 / 10e6 * 1000)

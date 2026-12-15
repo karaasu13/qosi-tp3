@@ -284,7 +284,7 @@ make painel-sim    # o mesmo painel com dados simulados, sem topologia
 
 No host, o `make painel` entra na VM com um túnel SSH (`-L 8501:localhost:8501`), por isso basta abrir `http://localhost:8501` no browser. Na primeira vez cria um venv em `/opt/qosi-painel` com o Streamlit (`monitor/requisitos.txt`). Se o exportador ainda não estiver a correr, arranca-o em segundo plano (fica a correr; o `make limpar` pára-o).
 
-O painel não calcula nada à parte: só lê o que já existe e faz diferenças entre duas leituras dos mesmos contadores (a cada 2 s, por omissão).
+De onde vem cada gráfico e como é calculado (o equivalente às queries do Grafana) está em [`docs/painel-metricas.md`](docs/painel-metricas.md). O painel não calcula nada à parte: só lê o que já existe e faz diferenças entre duas leituras dos mesmos contadores (a cada 2 s, por omissão).
 
 | Fonte | O que dá ao painel |
 |---|---|
@@ -295,8 +295,7 @@ O painel não calcula nada à parte: só lê o que já existe e faz diferenças 
 
 Páginas:
 
-- **Cadeia ao vivo**: ovs-sn → fw → cl → po → sc → gargalo → sw-acesso, com os pacotes/s encaminhados e descartados em cada nó e o motivo dos descartes (sem sessão, sem autorização, excesso no policer por classe, fila cheia no scheduler, bloqueio A1, meter A2). Nas VNFs, "encaminhados" são os pacotes que saíram das duas interfaces (contadores do kernel), por isso a fw e o cl contam também o sentido ascendente, que não passa no po nem no sc.
-- **Classes de tráfego**: débito, descartes (policer + scheduler), perdas (descartes / pacotes da classe) e fila de cada classe no scheduler, e o atraso de fila no gargalo (bytes em fila / 10 Mbit/s, como no `trafego.py`). A latência fim a fim por classe só se mede durante as experiências (irtt e curl), por isso aparece na última página.
+- **Ao vivo**: a cadeia animada (servidores → ovs-sn → fw → cl → po → sc → gargalo → clientes), com os pacotes a fluir, coloridos pela classe a partir do classifier, e a cair a vermelho no nó que os descarta, com os pacotes/s e o motivo. Por baixo, os gráficos em tempo real: débito, descartes, perdas e atraso de fila por classe; descartes por nó; atraso de fila no gargalo; e os parâmetros do controlador com as suas ações (A1, A2, ajustes de QoS) marcadas no tempo.
 - **Controlador e sessões**: parâmetros atuais vs C2 e a sua evolução, bloqueios A1, limites A2, sessões ativas e a lista de eventos, filtrável por tipo.
 - **Resultados das experiências**: escolhe-se uma pasta de `resultados/` e compara-se cada configuração (C0–C3) nas métricas do `resumo.csv` (média das repetições).
 

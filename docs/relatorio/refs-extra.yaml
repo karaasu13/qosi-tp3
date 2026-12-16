@@ -1,0 +1,20 @@
+rfc9106:
+  type: report
+  title: "Argon2 Memory-Hard Function for Password Hashing and Proof-of-Work Applications"
+  author: ["Biryukov, A.", "Dinu, D.", "Khovratovich, D.", "Josefsson, S."]
+  organization: IETF
+  serial-number: "RFC 9106"
+  date: 2021-09
+owasp:
+  type: web
+  title: "Password Storage Cheat Sheet"
+  organization: OWASP Foundation
+  url: https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html
+  date: 2025
+jain:
+  type: report
+  title: "A Quantitative Measure of Fairness and Discrimination for Resource Allocation in Shared Computer Systems"
+  author: ["Jain, R.", "Chiu, D.-M.", "Hawe, W. R."]
+  organization: Digital Equipment Corporation
+  serial-number: "DEC-TR-301"
+  date: 1984

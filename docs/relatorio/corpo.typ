@@ -1,7 +1,7 @@
 // Corpo do relatório final. No Typst, relatorio.typ = preâmbulo do progresso.typ + este ficheiro.
-// Pôr a true depois de carregar as 4 figuras (arquitetura.png, carga.png, calibracao_a2_norm.png, calibracao_a2_resposta.png) na raiz do projeto.
-#let figuras = false
-#let fig(caminho, ..args) = if figuras { image(caminho, ..args) } else {
+// As figuras estão na pasta images/ (false mostra caixas no lugar delas).
+#let figuras = true
+#let fig(caminho, ..args) = if figuras { image("images/" + caminho, ..args) } else {
   rect(width: 100%, height: 4cm, fill: luma(245), stroke: 0.5pt + luma(200))[
     #align(center + horizon)[#text(fill: luma(120))[figura em falta: #raw(caminho)]]
   ]

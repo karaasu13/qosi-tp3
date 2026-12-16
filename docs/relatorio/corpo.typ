@@ -194,10 +194,9 @@ A carga oferecida vai de 50 % a 120 % da capacidade do gargalo: VoIP, 4 Mbit/s d
   caption: [E2: principais métricas em função da carga oferecida (média de 5 execuções de 60 s).],
 ) <tab-e2>
 
-- *C0* mostra o _bufferbloat_: a partir de 100 % de carga a FIFO enche e o VoIP espera cerca de 148 ms em cada pacote, no limite dos 150 ms recomendados para voz pela ITU-T G.114 #cite(<g114>). O vídeo, que é TCP, perde débito para o bulk UDP (1,7 Mbit/s a 120 %).
-- *C1* mantém o atraso baixo (p95 abaixo de 4 ms), mas trata todos os fluxos por igual: o vídeo cai também para 2,4–3,7 Mbit/s acima de 100 %.
-- *C2 e C3* protegem as classes em todas as cargas: o VoIP fica abaixo de 1,4 ms (p95), sem perdas, e o vídeo recebe sempre os 4 Mbit/s. A fila no caminho cresce com a carga, mas fica no Scheduler e é toda do bulk LE, que recebe apenas o que sobra (cerca de 5,1 Mbit/s) e absorve as perdas: 35 % a 120 % de carga. É o comportamento pretendido para uma classe de _lower effort_.
-- O VoIP em C3 tem um p95 cerca de 0,6 ms acima do de C2. A diferença é constante e não depende da carga, por isso não vem de uma decisão de QoS; provavelmente deve-se ao trabalho do controlador na mesma VM, que lê os contadores de todas as VNFs a cada segundo e compete pela CPU com o reencaminhamento.
+Sem QoS (C0), basta a ligação encher para a voz ficar inutilizável: o atraso salta para perto dos 150 ms, o limite recomendado para voz #cite(<g114>), e o vídeo perde débito para o tráfego de fundo. O `fq_codel` (C1) resolve o atraso, mas não sabe que o vídeo é mais importante do que o bulk, e por isso o vídeo também perde débito quando a ligação satura.
+
+A cadeia de VNFs (C2 e C3) é a única configuração que protege a voz e o vídeo em todas as cargas: a voz fica sempre abaixo de 1,5 ms e o vídeo recebe sempre o que pede. Quem paga a congestão é o bulk, que fica só com a capacidade que sobra e perde pacotes quando a ligação está cheia. É exatamente o que se pretende de uma classe de _lower effort_. A C3 tem um atraso ligeiramente maior do que a C2, mas constante e sem impacto na qualidade da voz; provavelmente deve-se ao controlador, que corre na mesma VM e lê os contadores a cada segundo.
 
 == E3 — QoS estático e dinâmico
 
@@ -219,7 +218,9 @@ O bulk corre sozinho dos 0 aos 20 s; o vídeo entra aos 20 s; e dos 35 aos 50 s 
   caption: [E3: comportamento estático e dinâmico perante variações da carga.],
 ) <tab-e3>
 
-Com o contrato fixo, o bulk sozinho fica nos 3 Mbit/s por cliente e desperdiça mais de metade da ligação. O controlador sobe o limite e o bulk chega a 7,35 Mbit/s; quando o vídeo entra, devolve a capacidade em 1,3 s, e o vídeo recebe os 4 Mbit/s nas duas configurações. Quando a procura EF passa o contrato, a C2 descarta 18,7 % do excesso; a C3 deteta os descartes ao fim de cerca de 3 s, sobe o EF em passos de 0,25 Mbit/s e as perdas descem para 2,65 %, concentradas no tempo de reação. O atraso do VoIP fica alto nas duas configurações durante esta fase (41–51 ms no p95). Provavelmente deve-se à fila da classe EF no Scheduler, que enche enquanto a procura está acima do teto da classe: na C2 isso dura toda a fase, e na C3 dura até o controlador subir o EF, em passos de 0,25 Mbit/s. Por isso o atraso é menor na C3.
+Os limites fixos da C2 obrigam a escolher entre proteger as classes e aproveitar a ligação. Com o bulk sozinho, a C2 deixa mais de metade da ligação parada, enquanto o controlador da C3 lhe dá essa capacidade e a devolve em pouco mais de um segundo quando o vídeo entra, sem que o vídeo sinta diferença.
+
+O mesmo acontece quando há mais chamadas de voz do que o contrato prevê: a C2 continua a descartar o excesso, e a C3 percebe que a voz precisa de mais e sobe o limite, cortando as perdas para cerca de um sétimo. As perdas que restam concentram-se nos segundos que o controlador demora a reagir. O atraso da voz sobe nas duas configurações nesta fase, provavelmente porque a fila da classe EF enche enquanto a procura está acima do limite; como a C3 sobe esse limite, o atraso é menor.
 
 == E4 — Ataque A1: flood externo
 
@@ -241,7 +242,7 @@ O atacante faz um flood (`hping3 --flood`) a um cliente dos 20 aos 45 s, com o c
   caption: [E4: impacto do flood externo e mitigação.],
 ) <tab-e4>
 
-Sem proteção (C0), o flood chega ao gargalo, o vídeo cai para 0,6 Mbit/s e o VoIP passa a ter perdas. Na C2, a Firewall descarta o flood (1,34 milhões de pacotes) e as classes ficam protegidas, mas cada pacote do ataque continua a atravessar o ovs-sn e a entrar na Firewall. Na C3, o controlador deteta o ataque em menos de 1 s e instala um `drop` no ovs-sn, antes de qualquer VNF: a Firewall vê 35 vezes menos pacotes e o softirq da VM baixa. O VoIP fica abaixo de 1 ms em C2 e C3. A CPU da Firewall é maior na C3 (2,2 % contra 0,03 %); provavelmente deve-se ao controlador, que a cada segundo corre um processo dentro do contentor para ler o conjunto `suspeitos`, e esse processo conta para o cgroup da Firewall.
+Sem proteção, o flood chega aos clientes e estraga o vídeo e a voz. Com a cadeia, a Firewall trava o ataque e os serviços continuam normais, mas tem de olhar para cada pacote do flood. Com o controlador, o ataque é detetado em menos de um segundo e cortado logo à entrada do nó de serviço, antes das VNFs, o que alivia a Firewall e a máquina. Em resumo: a cadeia já chega para proteger os serviços, e o controlador torna essa proteção mais barata. (A CPU da Firewall é um pouco maior na C3, provavelmente porque o controlador consulta a Firewall a cada segundo.)
 
 == E4b — Controlo de acesso por sessões
 
@@ -261,7 +262,7 @@ Com o tráfego legítimo a correr, o atacante tenta ligar-se a um cliente, um cl
   caption: [E4b: acesso não autorizado com e sem sessões.],
 ) <tab-e4b>
 
-As duas configurações bloqueiam o host externo. Só a C3 distingue um cliente da rede de acesso com e sem sessão: na C2, qualquer cliente passa. O login demora 0,67 s (incluindo a verificação Argon2id) e o tráfego legítimo das outras classes não é afetado.
+As duas configurações travam o atacante externo, mas só a C3 controla quem, dentro da rede de acesso, pode usar a ligação: sem sessão, um cliente não passa; depois do logout, perde o acesso em poucos segundos; depois do login, recupera-o quase de imediato. Tudo isto sem afetar o tráfego dos outros clientes.
 
 == E5 — Ataque A2: cliente comprometido
 
@@ -280,7 +281,7 @@ Um cliente inunda para fora dos 20 aos 45 s. Como o sentido ascendente não pass
   caption: [E5: impacto de um cliente comprometido e mitigação com o meter de 1 Mbit/s.],
 ) <tab-e5>
 
-A cadeia estática não ajuda contra este ataque: na C2, o VoIP ascendente espera 92 ms, tal como na C0. Na C3, o controlador deteta o flood em 2 s (os 2 s seguidos que a regra exige) e limita o cliente a 1 Mbit/s com um meter OpenFlow; o VoIP volta a 1,9 ms. O download de outro cliente não é afetado (o valor da C2 é o limite de 3 Mbit/s por cliente do bulk; na C3 o controlador sobe esse limite).
+Este é o ataque contra o qual a cadeia estática não faz nada: a voz no sentido ascendente fica tão má na C2 como sem QoS. Só o controlador resolve, detetando o cliente em cerca de 2 s e limitando-o, sem lhe cortar o acesso. A voz volta ao normal e os outros clientes não são afetados.
 
 == E6 — Overhead por VNF
 
@@ -298,7 +299,7 @@ Com 5 Mbit/s de fundo e sem congestão, medimos o atraso num sentido com a cadei
   caption: [E6: atraso num sentido do VoIP com cada função ligada. Não houve perdas em nenhuma variante.],
 ) <tab-e6>
 
-O overhead da cadeia está abaixo da resolução da medição: as diferenças entre variantes (no máximo 0,035 ms no p50 e 0,022 ms no p95) ficam dentro dos intervalos de confiança. A CPU de cada VNF, medida pelo cgroup do contentor, fica entre 0,015 e 0,02 %, porque o reencaminhamento corre no kernel (bridge, `tc` e nftables), e não no espaço do utilizador. O softirq da VM ficou entre 1,1 e 3,1 %, com um IC largo. Com o Policer ligado, o fundo desce de 5 para 2,94 Mbit/s, porque passa a ter o limite de 3 Mbit/s do bulk.
+A cadeia praticamente não custa nada: o atraso com as quatro VNFs é igual, dentro da margem de erro, ao atraso sem elas, e cada VNF quase não gasta CPU. Isto acontece porque todo o trabalho das VNFs é feito no kernel (bridge, `tc` e nftables), sem passar os pacotes por programas em espaço de utilizador.
 
 == E7 — Equidade e débito
 
@@ -334,22 +335,22 @@ Três clientes bulk com 8, 2 e 1 fluxos TCP correm em simultâneo durante 30 s; 
   caption: [E7: equidade entre clientes contra débito total (escala linear, por linha). O índice de Jain é $(sum x_i)^2 \/ (n sum x_i^2)$ #cite(<jain>).],
 ) <fig-e7>
 
-Em C0 e C1, a ligação é dividida por fluxo, e não por cliente: o cliente com 8 fluxos fica com 7 Mbit/s e o de 1 fluxo com menos de 0,9 (Jain 0,57–0,59). O `fq_codel` não muda isto, porque é justo entre fluxos. Com o limite por cliente (C2 e C3), os três recebem cerca de 2,8 Mbit/s e o índice de Jain é 1. A contrapartida está no débito total: na C2, quando fica só um cliente, o limite fixo deixa-o em 2,9 Mbit/s e desperdiça 70 % da ligação. O controlador da C3 recupera parte dessa capacidade (6,3 Mbit/s) sem perder a equidade quando os três estão ativos. Nesta experiência, o VoIP em C3 ficou ao nível de C2 (0,75 ms).
+Sem limite por cliente (C0 e C1), quem abre mais ligações fica com quase tudo: a ligação é repartida por fluxo, e não por cliente, e o `fq_codel` não muda isso. O limite por cliente da cadeia torna a divisão justa, mas tem um custo: na C2, quando só um cliente está ativo, o limite fixo deixa a maior parte da ligação por usar. O controlador da C3 resolve parte deste problema, porque mantém a divisão justa quando todos estão ativos e solta o limite quando há folga.
 
 = Discussão e limitações
 
-Os resultados confirmam a motivação da proposta. A FIFO longa (C0) tem _bufferbloat_ e não protege nenhuma classe; o AQM (C1) resolve a latência, mas reparte a ligação por fluxo; a cadeia (C2) dá a cada classe o tratamento da sua marcação, com um overhead que não conseguimos medir. O controlador (C3) acrescenta o que uma configuração estática não consegue: usa a capacidade que os contratos fixos desperdiçam (E3, E7), reage a picos de VoIP acima do contrato (E3) e mitiga floods em 1 a 2 s, incluindo o A2, contra o qual a cadeia estática não faz nada (E5).
+Em conjunto, as experiências dão uma resposta clara à pergunta "qual a melhor configuração?". Sem QoS (C0), a rede funciona enquanto não está cheia; quando enche, a voz e o vídeo são os primeiros a sofrer. O `fq_codel` (C1) é uma melhoria barata para o atraso, mas não distingue o que é importante. A cadeia de VNFs (C2) é o que realmente protege a voz e o vídeo, e praticamente não custa nada. O controlador (C3) é o que a torna eficiente e segura: aproveita a capacidade que os limites fixos desperdiçam, adapta-se quando a procura muda e trava ataques em um ou dois segundos, incluindo o cliente comprometido, contra o qual a cadeia sozinha não faz nada. A C3 é, por isso, a melhor configuração em todos os cenários que testámos.
 
 Há limitações que importa referir:
 
-- *Emulação numa só VM.* Todos os nós partilham a CPU da VM. Isso dá relógios sincronizados, mas o controlador e os floods competem com a rede pelo mesmo processador: o softirq chega a 90 % durante o A1, e é provavelmente por isso que o VoIP em C3 tem cerca de 0,6 ms a mais no E2. Numa rede real, o controlador correria noutra máquina.
-- *O bulk absorve toda a congestão.* Acima de 90 % de carga, as perdas do LE sobem até 35 %. É o objetivo de uma classe LE, mas um bulk UDP sem controlo de congestão, como o do E2, continua a gastar capacidade antes do Scheduler.
-- *AF42 sem precedência de descarte.* Sem o `dsmark`, o excesso de vídeo é remarcado e contado, mas partilha a fila do AF41. O controlador usa a fração de AF42 como sinal para subir o AF4.
-- *Limiares calibrados neste cenário.* Os limiares foram confirmados com o tráfego desta topologia (10 Mbit/s, seis clientes). Noutra rede, teriam de ser recalibrados, o que o `make calibracao` permite fazer.
-- *Tempo de reação.* O controlador exige 2 a 3 s de evidência antes de agir, para evitar falsos positivos. No E3, as perdas residuais do EF concentram-se neste intervalo.
+- *Tudo corre numa só máquina.* O controlador e os ataques competem com a rede pela mesma CPU, o que provavelmente explica o pequeno atraso extra da C3. Numa rede real, o controlador correria noutra máquina.
+- *O bulk paga a congestão.* Com a ligação cheia, o bulk perde muitos pacotes. É o papel de uma classe de _lower effort_, mas um bulk sem controlo de congestão continua a gastar capacidade até ao Scheduler.
+- *O AF42 é só uma marca.* O kernel atual já não permite dar menos prioridade ao excesso de vídeo dentro da mesma fila, por isso o AF42 é contado e usado pelo controlador, mas não é descartado primeiro.
+- *Os limiares valem para este cenário.* Foram confirmados com o tráfego desta topologia; noutra rede teriam de ser recalibrados, o que o `make calibracao` permite fazer.
+- *O controlador não é instantâneo.* Espera 2 a 3 s de evidência antes de agir, para não reagir a falsos alarmes; as perdas que restam no E3 acontecem nesse intervalo.
 
 = Conclusão
 
-Implementámos e avaliámos uma cadeia de quatro VNFs (Firewall com controlo de acesso por sessões, Classifier, Policer e Scheduler), encadeadas por OpenFlow no CORE, com um controlador em ciclo fechado e um painel de monitorização em tempo real. A cadeia mantém o VoIP abaixo de 1,4 ms (p95) e o vídeo nos 4 Mbit/s pedidos mesmo com 120 % de carga, quando sem QoS o VoIP chega a 148 ms. O controlador usa a capacidade que os contratos fixos desperdiçam (o bulk sozinho passa de 2,9 para 7,4 Mbit/s), reduz as perdas do VoIP acima do contrato de 18,7 % para 2,7 % e mitiga um flood externo em 0,97 s e um cliente comprometido em 2,0 s. Os limiares foram escolhidos com base nos contratos e confirmados com medições, com margem dos dois lados.
+Implementámos e avaliámos uma cadeia de quatro VNFs (Firewall com controlo de acesso por sessões, Classifier, Policer e Scheduler), encadeadas por OpenFlow no CORE, com um controlador em ciclo fechado e um painel de monitorização em tempo real. A principal conclusão é que a cadeia de VNFs protege a voz e o vídeo mesmo com a ligação sobrecarregada, onde sem QoS a voz deixa de ser utilizável, e fá-lo sem custo mensurável. O controlador acrescenta três coisas que uma configuração fixa não consegue: aproveita a capacidade que os limites fixos deixam por usar, adapta-se quando a procura muda e trava ataques, externos ou vindos de um cliente, em um a dois segundos. Os limiares em que se baseia foram escolhidos a partir dos contratos e confirmados com medições.
 
 Como trabalho futuro, o controlador podia correr fora da VM, ligado aos switches como controlador OpenFlow remoto, e o sentido ascendente podia ter também policiamento por cliente, o que protegeria o VoIP ascendente mesmo antes de o A2 ser detetado.

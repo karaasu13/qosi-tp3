@@ -197,7 +197,7 @@ A carga oferecida vai de 50 % a 120 % da capacidade do gargalo: VoIP, 4 Mbit/s d
 - *C0* mostra o _bufferbloat_: a partir de 100 % de carga a FIFO enche e o VoIP espera cerca de 148 ms em cada pacote, no limite dos 150 ms recomendados para voz pela ITU-T G.114 #cite(<g114>). O vídeo, que é TCP, perde débito para o bulk UDP (1,7 Mbit/s a 120 %).
 - *C1* mantém o atraso baixo (p95 abaixo de 4 ms), mas trata todos os fluxos por igual: o vídeo cai também para 2,4–3,7 Mbit/s acima de 100 %.
 - *C2 e C3* protegem as classes em todas as cargas: o VoIP fica abaixo de 1,4 ms (p95), sem perdas, e o vídeo recebe sempre os 4 Mbit/s. A fila no caminho cresce com a carga, mas fica no Scheduler e é toda do bulk LE, que recebe apenas o que sobra (cerca de 5,1 Mbit/s) e absorve as perdas: 35 % a 120 % de carga. É o comportamento pretendido para uma classe de _lower effort_.
-- O VoIP em C3 tem um p95 cerca de 0,6 ms acima do de C2. A diferença é constante e não depende da carga; atribuímo-la ao trabalho do controlador na mesma VM (leitura de contadores a cada segundo), não a uma decisão de QoS.
+- O VoIP em C3 tem um p95 cerca de 0,6 ms acima do de C2. A diferença é constante e não depende da carga, por isso não vem de uma decisão de QoS; provavelmente deve-se ao trabalho do controlador na mesma VM, que lê os contadores de todas as VNFs a cada segundo e compete pela CPU com o reencaminhamento.
 
 == E3 — QoS estático e dinâmico
 
@@ -219,7 +219,7 @@ O bulk corre sozinho dos 0 aos 20 s; o vídeo entra aos 20 s; e dos 35 aos 50 s 
   caption: [E3: comportamento estático e dinâmico perante variações da carga.],
 ) <tab-e3>
 
-Com o contrato fixo, o bulk sozinho fica nos 3 Mbit/s por cliente e desperdiça mais de metade da ligação. O controlador sobe o limite e o bulk chega a 7,35 Mbit/s; quando o vídeo entra, devolve a capacidade em 1,3 s, e o vídeo recebe os 4 Mbit/s nas duas configurações. Quando a procura EF passa o contrato, a C2 descarta 18,7 % do excesso; a C3 deteta os descartes ao fim de cerca de 3 s, sobe o EF em passos de 0,25 Mbit/s e as perdas descem para 2,65 %, concentradas no tempo de reação. O atraso do VoIP fica alto nas duas configurações durante esta fase (41–51 ms no p95), porque a classe EF esteve acima do seu teto durante parte dela; mesmo assim, é menor na C3.
+Com o contrato fixo, o bulk sozinho fica nos 3 Mbit/s por cliente e desperdiça mais de metade da ligação. O controlador sobe o limite e o bulk chega a 7,35 Mbit/s; quando o vídeo entra, devolve a capacidade em 1,3 s, e o vídeo recebe os 4 Mbit/s nas duas configurações. Quando a procura EF passa o contrato, a C2 descarta 18,7 % do excesso; a C3 deteta os descartes ao fim de cerca de 3 s, sobe o EF em passos de 0,25 Mbit/s e as perdas descem para 2,65 %, concentradas no tempo de reação. O atraso do VoIP fica alto nas duas configurações durante esta fase (41–51 ms no p95). Provavelmente deve-se à fila da classe EF no Scheduler, que enche enquanto a procura está acima do teto da classe: na C2 isso dura toda a fase, e na C3 dura até o controlador subir o EF, em passos de 0,25 Mbit/s. Por isso o atraso é menor na C3.
 
 == E4 — Ataque A1: flood externo
 
@@ -241,7 +241,7 @@ O atacante faz um flood (`hping3 --flood`) a um cliente dos 20 aos 45 s, com o c
   caption: [E4: impacto do flood externo e mitigação.],
 ) <tab-e4>
 
-Sem proteção (C0), o flood chega ao gargalo, o vídeo cai para 0,6 Mbit/s e o VoIP passa a ter perdas. Na C2, a Firewall descarta o flood (1,34 milhões de pacotes) e as classes ficam protegidas, mas cada pacote do ataque continua a atravessar o ovs-sn e a entrar na Firewall. Na C3, o controlador deteta o ataque em menos de 1 s e instala um `drop` no ovs-sn, antes de qualquer VNF: a Firewall vê 35 vezes menos pacotes e o softirq da VM baixa. O VoIP fica abaixo de 1 ms em C2 e C3. A CPU da Firewall é maior na C3 (2,2 % contra 0,03 %), muito provavelmente porque o controlador lê o conjunto `suspeitos` com um processo dentro do contentor a cada segundo.
+Sem proteção (C0), o flood chega ao gargalo, o vídeo cai para 0,6 Mbit/s e o VoIP passa a ter perdas. Na C2, a Firewall descarta o flood (1,34 milhões de pacotes) e as classes ficam protegidas, mas cada pacote do ataque continua a atravessar o ovs-sn e a entrar na Firewall. Na C3, o controlador deteta o ataque em menos de 1 s e instala um `drop` no ovs-sn, antes de qualquer VNF: a Firewall vê 35 vezes menos pacotes e o softirq da VM baixa. O VoIP fica abaixo de 1 ms em C2 e C3. A CPU da Firewall é maior na C3 (2,2 % contra 0,03 %); provavelmente deve-se ao controlador, que a cada segundo corre um processo dentro do contentor para ler o conjunto `suspeitos`, e esse processo conta para o cgroup da Firewall.
 
 == E4b — Controlo de acesso por sessões
 
@@ -342,7 +342,7 @@ Os resultados confirmam a motivação da proposta. A FIFO longa (C0) tem _buffer
 
 Há limitações que importa referir:
 
-- *Emulação numa só VM.* Todos os nós partilham a CPU da VM. Isso dá relógios sincronizados, mas o controlador e os floods competem com a rede pelo mesmo processador: o softirq chega a 90 % durante o A1, e o VoIP em C3 tem cerca de 0,6 ms a mais no E2. Numa rede real, o controlador correria noutra máquina.
+- *Emulação numa só VM.* Todos os nós partilham a CPU da VM. Isso dá relógios sincronizados, mas o controlador e os floods competem com a rede pelo mesmo processador: o softirq chega a 90 % durante o A1, e é provavelmente por isso que o VoIP em C3 tem cerca de 0,6 ms a mais no E2. Numa rede real, o controlador correria noutra máquina.
 - *O bulk absorve toda a congestão.* Acima de 90 % de carga, as perdas do LE sobem até 35 %. É o objetivo de uma classe LE, mas um bulk UDP sem controlo de congestão, como o do E2, continua a gastar capacidade antes do Scheduler.
 - *AF42 sem precedência de descarte.* Sem o `dsmark`, o excesso de vídeo é remarcado e contado, mas partilha a fila do AF41. O controlador usa a fração de AF42 como sinal para subir o AF4.
 - *Limiares calibrados neste cenário.* Os limiares foram confirmados com o tráfego desta topologia (10 Mbit/s, seis clientes). Noutra rede, teriam de ser recalibrados, o que o `make calibracao` permite fazer.

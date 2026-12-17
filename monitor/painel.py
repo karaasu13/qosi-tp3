@@ -65,8 +65,7 @@ def recolher() -> dict:
     if at["m"] is not None:
         if ant and ant["m"] is not None and at["t"] - ant["t"] < 30:
             H["linhas"].append({"t": at["t"], "cadeia": f.cadeia(ant, at), "classes": f.classes(ant, at),
-                                "fila_gargalo_ms": f.fila_gargalo_ms(at),
-                                "parametros": (at["estado"] or {}).get("parametros")})
+                                "fila_gargalo_ms": f.fila_gargalo_ms(at)})
         H["ultima"] = at
     return at
 
@@ -127,6 +126,7 @@ def pagina_ao_vivo(at: dict) -> None:
     linhas = janela()
     if not linhas:
         st.info("À espera de duas leituras do exportador.")
+        grafico_controlador(at)
         return
     ult = linhas[-1]
     st.subheader("Cadeia de VNFs: servidores → clientes")
@@ -155,14 +155,37 @@ def pagina_ao_vivo(at: dict) -> None:
                            for ln in linhas if ln["fila_gargalo_ms"] is not None])
         grafico(dg, "ms", "Atraso de fila no gargalo (ms)", cor="fila")
 
-    # ---- controlador: parâmetros e ações
-    dp = pd.DataFrame([{"hora": hora(ln["t"]), "parâmetro": PARAMETROS.get(k, k), "Mbit/s": v}
-                       for ln in linhas if ln["parametros"] for k, v in ln["parametros"].items()])
-    if dp.empty:
+    grafico_controlador(at)
+
+
+def pontos_controlador(parametros, eventos, inicio, fim):
+    """Reconstrui os degraus a partir dos ajustes aplicados pelo controlador."""
+    pontos = []
+    for chave, atual in parametros.items():
+        ajustes = [e for e in eventos if e.get("parametro") == chave
+                   and inicio <= e["t"] <= fim and "antes" in e and "depois" in e]
+        valores = [(inicio, ajustes[0]["antes"] if ajustes else atual)]
+        valores.extend((e["t"], e["depois"]) for e in ajustes)
+        valores.append((fim, atual))
+        pontos.extend({"hora": hora(t), "parâmetro": PARAMETROS.get(chave, chave), "Mbit/s": valor}
+                      for t, valor in valores)
+    return pontos
+
+
+def grafico_controlador(at: dict) -> None:
+    parametros = (at["estado"] or {}).get("parametros")
+    if not parametros:
         return
-    t0 = linhas[0]["t"]
-    ev = pd.DataFrame([{"hora": hora(e["t"]), "ação": e["categoria"], "descrição": e.get("msg", "")}
-                       for e in f.eventos() if e.get("t", 0) >= t0 and e["categoria"] in ("A1", "A2", "QoS")])
+    fim = time.time()
+    inicio = fim - janela_min * 60
+    eventos = sorted((e for e in f.eventos() if inicio <= e.get("t", 0) <= fim),
+                     key=lambda e: e["t"])
+    inicio = max((e["t"] for e in eventos if e.get("origem") == "controlador"
+                  and e.get("tipo") == "ligado"), default=inicio)
+    eventos = [e for e in eventos if e["t"] >= inicio]
+    dp = pd.DataFrame(pontos_controlador(parametros, eventos, inicio, fim))
+    ev = pd.DataFrame([{"hora": hora(e["t"]), "açao": e["categoria"], "descriçao": e.get("msg", "")}
+                       for e in eventos if e["categoria"] in ("A1", "A2", "QoS")])
     linha = alt.Chart(dp).mark_line(strokeWidth=2, interpolate="step-after").encode(
         x=alt.X("hora:T", title=None, axis=alt.Axis(format="%H:%M:%S")),
         y=alt.Y("Mbit/s:Q", title=None),
@@ -209,9 +232,7 @@ def pagina_controlador(at: dict) -> None:
         else:
             st.info("O controlador não está a correr (make controlador).")
     with b:
-        dp = pd.DataFrame([{"hora": hora(ln["t"]), "parâmetro": PARAMETROS.get(k, k), "Mbit/s": v}
-                           for ln in janela() if ln["parametros"] for k, v in ln["parametros"].items()])
-        grafico(dp, "Mbit/s", "Parâmetros do controlador ao longo do tempo", cor="parâmetro")
+        grafico_controlador(at)
 
     c1, c2, c3 = st.columns(3)
     with c1:

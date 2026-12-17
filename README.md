@@ -1,6 +1,8 @@
 # TP3 QoSI — Monitorização e Controlo de QoS via VNFs
 
-Qualidade de Serviço na Internet, MEI, Universidade do Minho, 2026/27 — Grupo 10.
+Qualidade de Serviço na Internet, MEI, Universidade do Minho, 2026/27 — Grupo 10: George Corbu, Gonçalo Silva e Simão Campos.
+
+Vídeo de demonstração: https://youtu.be/O2YW6fjmySo. O relatório final foi entregue à parte, em PDF.
 
 Cadeia de VNFs em contentores Docker, encadeadas por regras OpenFlow num Open vSwitch, numa rede emulada no CORE:
 
@@ -24,7 +26,7 @@ No `core.conf` fica `ovs = 1`, por isso os switches do CORE (incluindo os criado
 ### Primeira vez
 
 ```bash
-git clone git@github.com:karaasu13/qosi-tp3.git
+git clone https://github.com/karaasu13/qosi-tp3.git
 cd qosi-tp3
 make up                          # = vagrant up (~10 min na 1.ª vez)
 make verificar teste
@@ -45,7 +47,7 @@ make parar
 
 O `make gui` usa X11 por SSH: no host é preciso ter o `xauth` (Arch: `xorg-xauth`) e um servidor X (XWayland serve).
 
-## Cadeia mínima (validação de 16 nov)
+## Cadeia mínima (validação do ambiente)
 
 `topologias/cadeia_minima.py` monta no CORE um servidor, um cliente, um switch OVS e uma VNF em Docker com duas interfaces. O OVS não aprende MACs: o tráfego só passa porque as regras por `in_port` o obrigam a atravessar a VNF.
 
@@ -98,7 +100,7 @@ atacante  ─┘  core   borda                    gargalo 10 Mbit/s    └─ cl
 
 - **Descendente** (servidores → clientes): r2 → fw → cl → po → sc → gargalo.
 - **Ascendente**: gargalo → cl → fw → r2 (sem policiamento nem agendamento).
-- As VNFs estão em **modo transparente** (`vnf-transparente`, dentro da imagem). Cada função entra por cima disto, com filtros `tc` de preferência < 100 ou regras `nft`.
+- As VNFs estão em **modo transparente** (`vnf-transparente`, dentro da imagem). As funções de cada VNF são acrescentadas por cima deste modo, com filtros `tc` ou regras `nft`.
 - O gargalo é um FIFO (`tbf`) de 10 Mbit/s nos dois sentidos, com fila de ~150 ms (configuração C0).
 
 No fim corre um auto-teste: pings dos clientes a todos os servidores, contadores das 4 VNFs (confirma o caminho em cada sentido) e iperf3 a passar no gargalo.
@@ -131,7 +133,7 @@ Também regista a fila do gargalo a cada 0,2 s (ocupação em ms e descartes). O
 
 ```bash
 make baseline                         # C0 e C1, 30 s cada
-make baseline DURACAO=60 REP=5        # o que a proposta diz para os resultados finais
+make baseline DURACAO=60 REP=5        # 5 execuções de 60 s, como nas experiências finais
 make cenario CONFIG=C1 DURACAO=60
 ```
 
@@ -158,7 +160,7 @@ Os valores podem mudar-se por variável de ambiente (p. ex. `EF_RATE=2mbit vnf-p
 
 ## Controlo de acesso (firewall com sessões)
 
-Seguindo o feedback do docente, o tráfego bloqueado pela firewall não tem de vir de um atacante: pode ser só um cliente que ainda não iniciou sessão. Com `AUTENTICACAO=1`, a firewall passa a fazer **controlo de acesso**: um cliente da rede 10.0.0.0/24 só passa depois de iniciar sessão num **portal cativo**.
+O tráfego bloqueado pela firewall não tem de vir de um atacante: pode ser só um cliente que ainda não iniciou sessão. Com `AUTENTICACAO=1`, a firewall passa a fazer **controlo de acesso**: um cliente da rede 10.0.0.0/24 só passa depois de iniciar sessão num **portal cativo**.
 
 ```
 cliente ──HTTPS──▶ portal (r2, 10.0.0.1:8443) ──socket Unix──▶ gestor de sessões (host)
@@ -255,7 +257,7 @@ make calibracao SO=normal,a1     # só algumas
 
 ## Experiências finais
 
-A numeração do relatório (a da proposta: E2 carga, E3 dinâmico, E4 A1, E4b acesso por sessões, E5 A2, E6 overhead, E7 equidade) está num só sítio (`NUMERO` em `testes/experiencias.py`). `make experiencias` corre as experiências do plano do relatório de progresso, cada uma com 5 execuções de 60 s por configuração; o resumo dá a média e o intervalo de confiança a 95 % (t de Student) de cada métrica, e os gráficos vêm no fim.
+`make experiencias` corre as experiências do relatório (E2 carga, E3 dinâmico, E4 A1, E4b acesso por sessões, E5 A2, E6 overhead, E7 equidade; a numeração está em `NUMERO`, em `testes/experiencias.py`), cada uma com 5 execuções de 60 s por configuração; o resumo dá a média e o intervalo de confiança a 95 % (t de Student) de cada métrica, e os gráficos vêm no fim.
 
 | Nome | O que mede | Configurações |
 |---|---|---|
@@ -322,11 +324,15 @@ acesso/                   portal cativo, gestor de sessões, cliente e credencia
 controlador/              controlador C3: coletor sFlow, política, atuadores, OVS
 monitor/                  exportador de métricas (Prometheus) e painel Streamlit (painel.py, fontes.py, simulador.py)
 scripts/                  verificação do ambiente e utilitários
-docs/                     proposta e notas
+docs/                     notas: métricas do painel e queries PromQL equivalentes (painel-metricas.md)
 ```
 
-## Organização do repositório
+## Testes
 
-- `main` tem sempre uma versão que passa `make teste`.
-- Trabalho novo em ramos (`vnf-firewall`, `controlador`, …) e entra por pull request.
-- Commits curtos em português, no imperativo: "Adiciona policer por classe".
+| Comando | O que testa |
+|---|---|
+| `make teste` | cadeia mínima: o tráfego atravessa a VNF e é remarcado |
+| `make e1` | cada VNF da cadeia, isoladamente (testes E1) |
+| `make acesso` | controlo de acesso: login, IP falsificado, logout, inatividade, duração, força bruta |
+| `make teste-controlador` | controlador com tráfego real: bulk, EF, A1, A1 lento e A2 |
+| `make unitarios` | política do controlador, sFlow e contas do painel, sem rede |
